@@ -527,11 +527,13 @@ fn run_probe_loop(
     while !shutdown.load(Ordering::SeqCst) {
         nudge.store(false, Ordering::SeqCst);
         let report = probe.probe();
-        let bursting = burst
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
+        // Not fetch_update/try_update: renamed between toolchains. A
+        // concurrent refresh_burst() winning the race only restarts the burst.
+        let left = burst.load(Ordering::SeqCst);
+        let bursting = left > 0
+            && burst
+                .compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
         let wait = if bursting {
             interval.min(BURST_INTERVAL)
         } else if report.update_phase.is_some() {
