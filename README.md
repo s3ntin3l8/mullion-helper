@@ -33,6 +33,30 @@ The app auto-detects `SSH_AUTH_SOCK`, 1Password's common macOS socket, and the
 Windows OpenSSH-compatible pipe. Only identity-list and signature requests
 reach the local agent; mutating and unknown SSH-agent operations fail closed.
 
+## Adding this computer to Mullion (`mullion://` links)
+
+Mullion Helper registers the `mullion://` URL scheme. In Mullion, **Settings →
+Hosts → Add host** shows a one-time link
+(`mullion://pair?url=<server>&code=<code>`) with an **Open in Helper** button.
+Opening it shows the Helper window with a confirm step naming the exact
+server: nothing happens until you choose **Add this computer**, because any web
+page can open a `mullion://` link. A link that isn't confirmed is dropped after
+10 minutes. If the button doesn't reach the Helper, use **Paste a pairing
+link** in the window (the whole link, or the server URL and code).
+
+The code never leaves the Helper's memory: it isn't logged, shown, or stored,
+and the Helper never holds a machine credential itself. In this version
+confirming can't finish the job yet — it tells you to run the install command
+shown in Mullion instead; adding the computer directly from the Helper comes
+with a later release. The tray menu also shows whether Mullion is running on
+this computer (a probe of `http://127.0.0.1:3000/ready`).
+
+Developer note: links only reach an installed build. On macOS that's the app
+in `/Applications` (LaunchServices registers it from there); on Windows, the
+NSIS install (which writes `HKCU\Software\Classes\mullion`) or a manually
+added `HKCU\Software\Classes\mullion` key pointing at
+`"<exe>" "%1"`. `make dev` builds don't receive links.
+
 ## 🚀 Quick start
 
 ```sh

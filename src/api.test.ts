@@ -103,3 +103,32 @@ describe("native lifecycle and cached updates", () => {
     expect(invokeMock).not.toHaveBeenCalled();
   });
 });
+
+describe("adding this computer to Mullion", () => {
+  it("falls back to idle and not-detected outside Tauri without invoking the backend", async () => {
+    const { api } = await import("./api");
+    await expect(api.hostPairing()).resolves.toEqual({ state: "idle" });
+    await expect(api.agentStatus()).resolves.toEqual({ state: "not_detected", label: "Mullion on this computer: not detected" });
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("invokes the host pairing commands with camelCase arguments", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    invokeMock.mockResolvedValue({ state: "idle" });
+    const { api } = await import("./api");
+    await api.hostPairing();
+    await api.submitHostPairingLink("mullion://pair?x");
+    await api.submitHostPairingParts("https://m.example.com", "c0de");
+    await api.cancelHostPairing();
+    await api.confirmHostPairing();
+    await api.agentStatus();
+    expect(invokeMock.mock.calls).toEqual([
+      ["get_host_pairing"],
+      ["submit_host_pairing_link", { link: "mullion://pair?x" }],
+      ["submit_host_pairing_parts", { serverUrl: "https://m.example.com", code: "c0de" }],
+      ["cancel_host_pairing"],
+      ["confirm_host_pairing"],
+      ["agent_status"],
+    ]);
+  });
+});

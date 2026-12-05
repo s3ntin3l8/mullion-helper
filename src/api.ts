@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion, getName } from "@tauri-apps/api/app";
-import type { AgentSocketList, BridgeStatus, Settings, UpdateResult } from "./types";
+import type { AgentSocketList, AgentStatus, BridgeStatus, HostPairingView, Settings, UpdateResult } from "./types";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
+const demoAgentStatus: AgentStatus = { state: "not_detected", label: "Mullion on this computer: not detected" };
 const demoStatus: BridgeStatus = { state: "unpaired", base_url: null, bridge_id: null, detail: null, retry_in_ms: null, updated_at: new Date().toISOString(), agent_identities: null, consecutive_connect_failures: 0 };
 
 export const api = {
@@ -20,6 +21,12 @@ export const api = {
   beginUiOperation: () => inTauri ? invoke<number>("begin_ui_operation") : Promise.resolve(0),
   endUiOperation: (operation: number, success: boolean) => inTauri ? invoke<void>("end_ui_operation", { operation, success }) : Promise.resolve(),
   installUpdate: () => invoke<void>("install_update"),
+  hostPairing: () => inTauri ? invoke<HostPairingView>("get_host_pairing") : Promise.resolve<HostPairingView>({ state: "idle" }),
+  submitHostPairingLink: (link: string) => invoke<HostPairingView>("submit_host_pairing_link", { link }),
+  submitHostPairingParts: (serverUrl: string, code: string) => invoke<HostPairingView>("submit_host_pairing_parts", { serverUrl, code }),
+  cancelHostPairing: () => invoke<HostPairingView>("cancel_host_pairing"),
+  confirmHostPairing: () => invoke<HostPairingView>("confirm_host_pairing"),
+  agentStatus: () => inTauri ? invoke<AgentStatus>("agent_status") : Promise.resolve(demoAgentStatus),
   diagnosticsPath: () => inTauri ? invoke<string>("diagnostics_path") : Promise.resolve(null),
   version: () => inTauri ? getVersion() : Promise.resolve(null),
   // getName() returns package_info().name -- the same productName-derived

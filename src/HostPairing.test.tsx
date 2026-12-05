@@ -1,0 +1,120 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BLOCKED_COPY, EXPIRED_COPY, HostPairing } from "./HostPairing";
+import type { AgentStatus, HostPairingView } from "./types";
+
+const CODE = "0123456789abcdef".repeat(4);
+const LINK = `mullion://pair?url=${encodeURIComponent("https://m.example.com")}&code=${CODE}`;
+
+const { mockApi } = vi.hoisted(() => ({
+  mockApi: {
+    isDesktop: false,
+    hostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+    agentStatus: vi.fn(async (): Promise<AgentStatus> => ({ state: "not_detected", label: "Mullion on this computer: not detected" })),
+    submitHostPairingLink: vi.fn<(link: string) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
+    submitHostPairingParts: vi.fn<(serverUrl: string, code: string) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
+    cancelHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+    confirmHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+  },
+}));
+vi.mock("./api", () => ({ api: mockApi }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+afterEach(() => { vi.clearAllMocks(); });
+
+const pending = (extra: Partial<Extract<HostPairingView, { state: "pending" }>> = {}): HostPairingView => ({
+  state: "pending", server_origin: "https://m.example.com", expires_at: "2026-12-05T17:40:00Z", insecure_transport: false, existing_pairing: "unknown", ...extra,
+});
+
+// Runs the operation directly, like App's perform minus the UI guard.
+const run = vi.fn(async (operation: () => Promise<void>) => { await operation(); });
+
+function renderWith(view: HostPairingView) {
+  mockApi.hostPairing.mockResolvedValueOnce(view);
+  return render(<HostPairing busy={false} run={run} />);
+}
+
+describe("HostPairing", () => {
+  it("names the exact server and confirms through the UI operation guard", async () => {
+    const user = userEvent.setup();
+    const { container } = renderWith(pending());
+    const heading = await screen.findByRole("heading");
+    expect(heading).toHaveTextContent("Add this computer to the Mullion server at https://m.example.com?");
+    expect(heading.querySelector("strong")).toHaveTextContent("https://m.example.com");
+    expect(screen.getByText("Only continue if you just generated this code in Mullion.")).toBeVisible();
+    expect(screen.queryByText(/plain http/)).not.toBeInTheDocument();
+    // "Add this computer to Mullion", never "pair": the SSH bridge owns that word.
+    expect(container.textContent).not.toMatch(/\bpair\b/i);
+
+    await user.click(screen.getByRole("button", { name: "Add this computer" }));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(mockApi.confirmHostPairing).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Paste a pairing link")).toBeInTheDocument();
+  });
+
+  it("warns about plain http to another machine", async () => {
+    renderWith(pending({ server_origin: "http://10.0.0.5:3000", insecure_transport: true }));
+    expect(await screen.findByText(/plain http:\/\//)).toBeVisible();
+  });
+
+  it("cancels back to idle", async () => {
+    const user = userEvent.setup();
+    renderWith(pending());
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(mockApi.cancelHostPairing).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Paste a pairing link")).toBeInTheDocument();
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+  });
+
+  it("explains the blocked state and offers to try again", async () => {
+    renderWith(pending({ blocked: "not available" }));
+    expect(await screen.findByText(BLOCKED_COPY)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("explains an expired link", async () => {
+    const user = userEvent.setup();
+    renderWith({ state: "expired", server_origin: "https://m.example.com" });
+    expect(await screen.findByText(EXPIRED_COPY)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(mockApi.cancelHostPairing).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the agent status line", async () => {
+    mockApi.agentStatus.mockResolvedValueOnce({ state: "running", sessions: 2, label: "Mullion on this computer: running (2 sessions)" });
+    render(<HostPairing busy={false} run={run} />);
+    expect(await screen.findByText("Mullion on this computer: running (2 sessions)")).toBeVisible();
+  });
+
+  it("submits a pasted link, clears the field and never renders the code", async () => {
+    const user = userEvent.setup();
+    mockApi.submitHostPairingLink.mockResolvedValueOnce(pending());
+    const { container } = render(<HostPairing busy={false} run={run} />);
+    await user.click(await screen.findByText("Paste a pairing link"));
+    const field = screen.getByLabelText("Link");
+    await user.click(field);
+    await user.paste(LINK);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(mockApi.submitHostPairingLink).toHaveBeenCalledWith(LINK);
+    expect(await screen.findByRole("heading")).toHaveTextContent("https://m.example.com");
+    expect(container.innerHTML).not.toContain(CODE);
+  });
+
+  it("submits the server URL and code, clearing both even when refused", async () => {
+    const user = userEvent.setup();
+    mockApi.submitHostPairingParts.mockRejectedValueOnce("Check the server URL and the code, then try again.");
+    const { container } = render(<HostPairing busy={false} run={run} />);
+    await user.click(await screen.findByText("Paste a pairing link"));
+    await user.type(screen.getByLabelText("Server URL"), "https://m.example.com");
+    await user.click(screen.getByLabelText("Code"));
+    await user.paste(CODE);
+    expect(screen.getByLabelText("Code")).toHaveAttribute("type", "password");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(mockApi.submitHostPairingParts).toHaveBeenCalledWith("https://m.example.com", CODE);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Check the server URL and the code");
+    await waitFor(() => expect(screen.getByLabelText("Code")).toHaveValue(""));
+    expect(screen.getByLabelText("Server URL")).toHaveValue("");
+    expect(container.innerHTML).not.toContain(CODE);
+  });
+});
