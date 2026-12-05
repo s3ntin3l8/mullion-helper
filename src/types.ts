@@ -16,7 +16,10 @@ export type HostPairingView =
 export interface ToolingStep { step: string; status: "start" | "ok" | "skip" | "log" | "fail"; detail?: string; }
 // Mullion on this computer, from `mullion-host status` (or `/ready`). The
 // dashboard URL stays in Rust; `has_dashboard` says whether it can be opened.
-export interface AgentStatusCommon { label: string; version?: string; has_dashboard?: boolean; update_target?: string; update_phase?: string; can_update?: boolean; }
+// macOS: Full Disk Access for "Mullion Server" (the server's app wrapper).
+// Absent off macOS, when the wrapper is opted out, or on an older Mullion.
+export interface FullDiskAccess { label: string; path?: string; needs_attention: boolean; can_refresh: boolean; }
+export interface AgentStatusCommon { label: string; version?: string; has_dashboard?: boolean; update_target?: string; update_phase?: string; can_update?: boolean; full_disk_access?: FullDiskAccess; can_configure?: boolean; }
 export type AgentStatus = AgentStatusCommon & (
   | { state: "running"; sessions: number }
   | { state: "not_ready" }
@@ -30,3 +33,17 @@ export type AgentStatus = AgentStatusCommon & (
   | { state: "update_mullion" }
 );
 export interface MullionUpdateStarted { version: string | null; phase: string | null; }
+// `mullion-host wrapper refresh`, as the tray last ran it.
+export type WrapperRefreshView =
+  | { state: "idle" }
+  | { state: "running" }
+  | { state: "done"; path: string | null; rebuilt: boolean; restarted: boolean; warning: string | null }
+  | { state: "failed"; error: string };
+// `mullion-host agent configure --json`'s `effective`.
+export interface EffectiveConnection { primaryUrl: string | null; name: string | null; projectsRoots: string[]; projectsRootsSource: string; }
+export type Configured =
+  | { result: "ok"; changed: string[]; restarted: boolean; effective: EffectiveConnection | null; warning?: string }
+  | { result: "primary_change_refused" }
+  | { result: "update_mullion" };
+// Only what the user changed; an empty string clears a value.
+export interface ConnectionChanges { primaryUrl?: string; name?: string; projectsRoots?: string; force?: boolean; }

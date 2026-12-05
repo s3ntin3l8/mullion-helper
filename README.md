@@ -92,6 +92,46 @@ bridge's own state). **Open dashboard** opens the dashboard URL Mullion
 reports, in the default browser. Without `mullion-host` the tray falls back
 to a probe of `http://127.0.0.1:3000/ready`.
 
+**Full Disk Access for Mullion Server (macOS).** Mullion runs its server
+from an app wrapper, `~/opt/mullion/Mullion Server.app`, so macOS privacy
+permissions name "Mullion Server" instead of Homebrew's `node`. The wrapper is
+ad-hoc signed, so a grant belongs to that exact binary: whenever Mullion
+rebuilds the wrapper for a new node, Full Disk Access has to be granted
+again. From `status --json`'s `macosAppWrapper`, the tray menu shows a
+**Full Disk Access: Mullion Server** submenu:
+
+| Wrapper check                          | Menu line                                                              |
+| -------------------------------------- | ---------------------------------------------------------------------- |
+| `active`, intact, node unchanged       | Full Disk Access: Mullion Server                                       |
+| `active`, `stale` (node changed)       | Full Disk Access: Mullion Server — re-grant needed (node changed)      |
+| `active`, missing or bad signature     | Full Disk Access: Mullion Server — refresh needed (wrapper damaged)    |
+| `fallback` (the server runs node)      | Full Disk Access: Mullion Server — not in use (re-run the installer)   |
+| opted out, not macOS, or older Mullion | no line                                                                |
+
+The submenu's **Open Full Disk Access settings…** opens System Settings →
+Privacy & Security → Full Disk Access (a fixed
+`x-apple.systempreferences:` URL), and the window names the bundle to add.
+**Refresh server wrapper** runs `mullion-host wrapper refresh --json`, which
+rebuilds the wrapper if it needs it and restarts the server; the window shows
+its progress and, when the wrapper was rebuilt, says to grant Full Disk
+Access again. Mullion builds and signs the wrapper; the tray never does, and
+it can't grant the permission itself (only you can, in System Settings).
+These need Mullion 0.3.75 or later; with an older Mullion there's no line,
+and **Refresh server wrapper** says to update Mullion.
+
+**Advanced connection settings.** On a computer added to a Mullion server,
+the window's collapsed **Advanced connection settings** shows and changes the
+server URL, the name the server shows, and the project folders, through
+`mullion-host agent configure --json` (Mullion 0.3.75 or later; an older
+Mullion says to update it). It is the one writer of the agent's settings: the
+tray never edits Mullion's `.env`. Only the values you changed are sent, and
+Mullion restarts with them. Changing the server URL of a computer that is
+already added to a server asks a second time (it has to be added to the new
+server again) before passing `--force`. Project folders set from the
+server's **Settings → Hosts** are shown read-only and never written back.
+None of these values is a secret; one that ever is would go to `mullion-host`
+on stdin, like the pairing code.
+
 Developer note: links only reach an installed build. On macOS that's the app
 in `/Applications` (LaunchServices registers it from there); on Windows, the
 NSIS install (which writes `HKCU\Software\Classes\mullion`) or a manually
