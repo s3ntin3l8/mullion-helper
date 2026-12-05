@@ -4,8 +4,8 @@ import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { api } from "./api";
 import { subscribeWithSnapshot } from "./subscriptions";
 import type { AgentCandidate, BridgeStatus, Notice, Settings, UpdateResult } from "./types";
-import { parseReleaseNotes } from "./releaseNotes";
 import { HostPairing } from "./HostPairing";
+import { Updates } from "./Updates";
 
 const CUSTOM_PATH = "__custom__";
 
@@ -50,17 +50,6 @@ function infoNotice(summary: string): Notice {
 
 function availableUpdate(result: UpdateResult) {
   return result.available && result.version ? { version: result.version, notes: result.notes } : null;
-}
-
-function ReleaseNotes({ notes }: { notes: string | null }) {
-  const sections = parseReleaseNotes(notes);
-  if (sections.length === 0) return null;
-  return <details className="release-notes"><summary>What's new</summary><div>
-    {sections.map((section, index) => <div key={index}>
-      {section.heading && <h3>{section.heading}</h3>}
-      <ul>{section.items.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}</ul>
-    </div>)}
-  </div></details>;
 }
 
 function BrandMark() {
@@ -299,7 +288,7 @@ export function App() {
           : <button type="button" className="link danger" onClick={() => setConfirmingUnpair(true)}>Unpair this computer</button>}</div>
       </div>}
     </section>}
-    {update && <section className="update"><div><strong>Mullion Helper {update.version} is available</strong><span>The app will restart after installing.</span><ReleaseNotes notes={update.notes} /></div><button disabled={busy} onClick={() => void perform(api.installUpdate)}>Install update</button></section>}
+    <Updates helper={update} busy={busy} run={perform} />
     {notice && (notice.kind === "error"
       ? <section className="notice notice-error" role="alert">
           <p>{notice.summary}</p>

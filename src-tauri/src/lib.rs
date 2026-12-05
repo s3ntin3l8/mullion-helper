@@ -1,22 +1,26 @@
 mod agent_status;
 mod agent_tooling;
+mod child_run;
 mod headless_process;
 mod host_pairing;
 mod link_delivery;
 mod main_window;
 mod migration;
+mod mullion_install;
 mod pairing_link;
 mod supervisor;
 mod tray_status;
 mod updates;
 
-use agent_status::{AgentStatusSource, AgentStatusView, ReadyEndpointProbe};
+use agent_status::{AgentReport, AgentStatusSource, AgentStatusView, ReadyEndpointProbe};
+use agent_tooling::DeferredTooling;
 use host_pairing::{HostPairing, HostPairingView, PairingEvent};
 use main_window::MainWindow;
+use mullion_install::{Locator, SharedObservation, UpdateStarted};
 use std::sync::{Arc, Mutex, OnceLock};
 use supervisor::{AgentSocketList, BridgeStatus, Settings, Supervisor};
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, RunEvent, WindowEvent,
 };
@@ -122,20 +126,120 @@ fn cancel_host_pairing(pairing: tauri::State<'_, HostPairing>) -> Result<HostPai
 
 /// `generation` is the pending request the window showed; a different one
 /// (a newer link arrived meanwhile) is refused rather than confirmed blind.
+/// `replace_existing` is the user's second, explicit confirmation for a
+/// computer that is already added to a server; Rust refuses without it.
 #[tauri::command]
 async fn confirm_host_pairing(
+    app: tauri::AppHandle,
     generation: u64,
+    replace_existing: bool,
     pairing: tauri::State<'_, HostPairing>,
 ) -> Result<HostPairingView, String> {
     // The tooling can run an installer; keep it off the main thread.
     let pairing = pairing.inner().clone();
-    run_blocking(move || pairing.confirm(generation)).await
+    let result = run_blocking(move || pairing.confirm(generation, replace_existing)).await;
+    if let Some(source) = app.try_state::<AgentStatusSource>() {
+        source.refresh();
+    }
+    result
 }
 
 #[tauri::command]
 fn agent_status(source: tauri::State<'_, AgentStatusSource>) -> AgentStatusView {
     source.current()
 }
+
+/// Opens the dashboard `mullion-host status` named. The window never passes
+/// a URL: it can only ask for the one Rust knows.
+#[tauri::command]
+fn open_mullion_dashboard(app: tauri::AppHandle) -> Result<(), String> {
+    let url = dashboard_url(&app).ok_or("Mullion hasn't reported a dashboard yet.")?;
+    open_dashboard(&app, &url);
+    Ok(())
+}
+
+/// Starts Mullion's own self-update (`mullion-host update --json`). Its
+/// progress follows in `agent-status` (`update_phase`).
+#[tauri::command]
+async fn update_mullion(app: tauri::AppHandle) -> Result<UpdateStarted, String> {
+    start_mullion_update(app).await
+}
+
+async fn start_mullion_update(app: tauri::AppHandle) -> Result<UpdateStarted, String> {
+    let locator = app
+        .try_state::<Locator>()
+        .ok_or("Mullion Helper is still starting.")?
+        .inner()
+        .clone();
+    let result = run_blocking(move || {
+        let cli = locator
+            .find()
+            .and_then(|install| install.host_cli())
+            .ok_or(
+            "This Mullion can't be updated from the Helper. Update it from Mullion's dashboard.",
+        )?;
+        cli.update()
+    })
+    .await;
+    match &result {
+        Ok(_) => log::info!("started updating Mullion"),
+        Err(error) => log::warn!("updating Mullion failed: {error}"),
+    }
+    if let Some(source) = app.try_state::<AgentStatusSource>() {
+        source.refresh();
+    }
+    result
+}
+
+/// The tray's "Updates" submenu items.
+struct UpdateMenu {
+    helper: MenuItem<tauri::Wry>,
+    mullion: MenuItem<tauri::Wry>,
+}
+
+fn helper_update_menu(status: &UpdateResult) -> (String, bool) {
+    match (&status.available, &status.version) {
+        (true, Some(version)) => (format!("Install Mullion Helper {version}…"), true),
+        _ => ("Mullion Helper: no update available".into(), false),
+    }
+}
+
+fn mullion_update_menu(report: &AgentReport) -> (String, bool) {
+    if let Some(text) = report.update_menu_text() {
+        return (text, report.update_phase.is_none());
+    }
+    match &report.version {
+        Some(version) => (format!("Mullion {version}: no update available"), false),
+        None => ("Mullion: no update information".into(), false),
+    }
+}
+
+/// Called whenever the Helper's own update check finishes.
+pub(crate) fn on_helper_update_status(app: &tauri::AppHandle, status: &UpdateResult) {
+    if let Some(menu) = app.try_state::<UpdateMenu>() {
+        let (text, enabled) = helper_update_menu(status);
+        let _ = menu.helper.set_text(text);
+        let _ = menu.helper.set_enabled(enabled);
+    }
+}
+
+/// Called whenever the agent status changes: the icon, "Open dashboard" and
+/// "Update Mullion".
+fn on_agent_report(app: &tauri::AppHandle, report: &AgentReport) {
+    if let Some(tray_status) = app.try_state::<tray_status::TrayStatus>() {
+        tray_status.update_agent(report.attention());
+    }
+    if let Some(item) = app.try_state::<DashboardItem>() {
+        let _ = item.0.set_enabled(report.dashboard_url.is_some());
+    }
+    if let Some(menu) = app.try_state::<UpdateMenu>() {
+        let (text, enabled) = mullion_update_menu(report);
+        let _ = menu.mullion.set_text(text);
+        let _ = menu.mullion.set_enabled(enabled);
+    }
+}
+
+struct DashboardItem(MenuItem<tauri::Wry>);
 
 #[tauri::command]
 fn diagnostics_path(app: tauri::AppHandle) -> Result<String, String> {
@@ -295,10 +399,10 @@ fn log_level() -> log::LevelFilter {
     log::LevelFilter::Info
 }
 
-/// The Mullion dashboard this computer belongs to, once known. Nothing knows
-/// it in this version, so "Open dashboard" stays disabled.
-fn dashboard_url(_app: &tauri::AppHandle) -> Option<String> {
-    None
+/// The Mullion dashboard this computer belongs to, from
+/// `mullion-host status` (http(s) only).
+fn dashboard_url(app: &tauri::AppHandle) -> Option<String> {
+    app.try_state::<AgentStatusSource>()?.report().dashboard_url
 }
 
 /// The one way to open the Mullion dashboard: in the default browser, never
@@ -315,9 +419,12 @@ fn open_dashboard(app: &tauri::AppHandle, url: &str) {
     }
 }
 
-fn host_pairing(app_handle: Arc<OnceLock<tauri::AppHandle>>) -> HostPairing {
+fn host_pairing(
+    app_handle: Arc<OnceLock<tauri::AppHandle>>,
+    tooling: Arc<DeferredTooling>,
+) -> HostPairing {
     HostPairing::new(
-        Arc::new(agent_tooling::UnavailableTooling),
+        tooling,
         Arc::new(move |event| {
             // Before setup there is no webview to tell; the snapshot command
             // covers anything emitted that early.
@@ -333,13 +440,17 @@ fn host_pairing(app_handle: Arc<OnceLock<tauri::AppHandle>>) -> HostPairing {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app_handle = Arc::new(OnceLock::new());
+    // Wired in setup, once the data directory (and so the install locator)
+    // is known; a link that arrives earlier is shown, not redeemed.
+    let tooling = Arc::new(DeferredTooling::default());
+    let setup_tooling = Arc::clone(&tooling);
     let builder = tauri::Builder::default()
         .manage(relaunch_env())
         .manage(EarlyLinks::default())
         .manage(MainWindow::default())
         // On the builder, not in setup: the single-instance callback can
         // deliver a link before setup has run.
-        .manage(host_pairing(Arc::clone(&app_handle)))
+        .manage(host_pairing(Arc::clone(&app_handle), tooling))
         .manage(Updates::default())
         // First in the chain: this is the app's only logging facility, and
         // registering it early means every plugin/setup step after this one
@@ -400,7 +511,9 @@ pub fn run() {
             submit_host_pairing_parts,
             cancel_host_pairing,
             confirm_host_pairing,
-            agent_status
+            agent_status,
+            open_mullion_dashboard,
+            update_mullion
         ])
         .on_window_event(|window, event| {
             if window.label() != "main" {
@@ -415,7 +528,6 @@ pub fn run() {
         })
         .setup(move |app| {
             let _ = app_handle.set(app.handle().clone());
-            app.state::<HostPairing>().log_tooling_availability();
             // Belt-and-braces alongside `Info.plist`'s `LSUIElement` key:
             // that key is advisory metadata LaunchServices applies from its
             // own cached registration for the bundle, which is populated at
@@ -431,6 +543,11 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let data_dir = app.path().app_data_dir()?;
+            let observation = SharedObservation::default();
+            let locator = Locator::for_data_dir(&data_dir);
+            setup_tooling.set(agent_tooling::local(&data_dir, observation.clone()));
+            app.manage(locator.clone());
+            app.state::<HostPairing>().log_tooling_availability();
             let consumed_links = link_delivery::ConsumedLinks::new(&data_dir);
             let pending_migration = migration::import_legacy_credential(&data_dir);
             let supervisor =
@@ -455,7 +572,7 @@ pub fn run() {
             let agent_status_item = MenuItem::with_id(
                 app,
                 "agent_status",
-                agent_status::AgentStatus::NotDetected.label(),
+                AgentReport::bare(agent_status::AgentStatus::NotDetected).label(),
                 false,
                 None::<&str>,
             )?;
@@ -466,12 +583,31 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
-            let open_dashboard_item = MenuItem::with_id(
+            let open_dashboard_item =
+                MenuItem::with_id(app, "open_dashboard", "Open dashboard", false, None::<&str>)?;
+            let (helper_text, helper_enabled) =
+                helper_update_menu(&app.state::<Updates>().status());
+            let helper_update_item = MenuItem::with_id(
                 app,
-                "open_dashboard",
-                "Open dashboard",
-                dashboard_url(app.handle()).is_some(),
+                "update_helper",
+                helper_text,
+                helper_enabled,
                 None::<&str>,
+            )?;
+            let (mullion_text, mullion_enabled) =
+                mullion_update_menu(&AgentReport::bare(agent_status::AgentStatus::NotDetected));
+            let mullion_update_item = MenuItem::with_id(
+                app,
+                "update_mullion",
+                mullion_text,
+                mullion_enabled,
+                None::<&str>,
+            )?;
+            let updates_menu = Submenu::with_items(
+                app,
+                "Updates",
+                true,
+                &[&helper_update_item, &mullion_update_item],
             )?;
             let status_item = MenuItem::with_id(
                 app,
@@ -499,6 +635,7 @@ pub fn run() {
                     &status_item,
                     &toggle_item,
                     &second_separator,
+                    &updates_menu,
                     &open_item,
                     &open_logs_item,
                     &quit_item,
@@ -506,10 +643,20 @@ pub fn run() {
             )?;
             let tray_status =
                 tray_status::TrayStatus::new(app.handle().clone(), status_item, &initial_status);
+            app.manage(DashboardItem(open_dashboard_item.clone()));
+            app.manage(UpdateMenu {
+                helper: helper_update_item,
+                mullion: mullion_update_item,
+            });
             let agent_status = AgentStatusSource::new(
                 app.handle().clone(),
                 agent_status_item,
-                Box::new(ReadyEndpointProbe::default()),
+                Box::new(agent_status::HostStatusProbe::new(
+                    locator,
+                    ReadyEndpointProbe::default(),
+                    observation,
+                )),
+                Box::new(on_agent_report),
             );
 
             TrayIconBuilder::with_id(tray_status::TRAY_ID)
@@ -531,7 +678,15 @@ pub fn run() {
                     }
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" | "add_host" => show_main(app),
+                    "open" | "add_host" | "update_helper" => show_main(app),
+                    "update_mullion" => {
+                        show_main(app);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            // Errors are logged; the window shows the status.
+                            let _ = start_mullion_update(app).await;
+                        });
+                    }
                     "open_dashboard" => {
                         if let Some(url) = dashboard_url(app) {
                             open_dashboard(app, &url);
@@ -736,6 +891,48 @@ mod config_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_updates_menu_names_both_pipelines() {
+        assert_eq!(
+            helper_update_menu(&UpdateResult::default()),
+            ("Mullion Helper: no update available".into(), false)
+        );
+        assert_eq!(
+            helper_update_menu(&UpdateResult {
+                available: true,
+                version: Some("0.2.0".into()),
+                notes: None
+            }),
+            ("Install Mullion Helper 0.2.0…".into(), true)
+        );
+        let mut report = AgentReport::bare(agent_status::AgentStatus::NotInstalled);
+        assert_eq!(
+            mullion_update_menu(&report),
+            ("Mullion: no update information".into(), false)
+        );
+        report.version = Some("1.2.3".into());
+        assert_eq!(
+            mullion_update_menu(&report),
+            ("Mullion 1.2.3: no update available".into(), false)
+        );
+        report.update_target = Some("1.3.0".into());
+        // Without a mullion-host to run it, there's nothing to click.
+        assert_eq!(
+            mullion_update_menu(&report),
+            ("Mullion 1.2.3: no update available".into(), false)
+        );
+        report.can_update = true;
+        assert_eq!(
+            mullion_update_menu(&report),
+            ("Update Mullion to 1.3.0".into(), true)
+        );
+        report.update_phase = Some("downloading".into());
+        assert_eq!(
+            mullion_update_menu(&report),
+            ("Updating Mullion (downloading)…".into(), false)
+        );
+    }
 
     #[test]
     fn nothing_below_info_reaches_the_log_file() {
