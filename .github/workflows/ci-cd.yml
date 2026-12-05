@@ -40,6 +40,10 @@ jobs:
       # cargo audit, a newly published advisory can red an unrelated PR --
       # fix with a lockfile refresh (`npm update <pkg>`), not by lowering
       # the level. Linux leg only: the lockfile is OS-independent.
+      # npm audit also exits non-zero when the audit endpoint itself errors
+      # (registry 5xx/timeout), so check the log for an actual advisory
+      # before refreshing anything; if outages start biting, switch to
+      # `npm audit --json` and fail on `.metadata.vulnerabilities` instead.
       - name: Vulnerability scan with npm audit
         if: runner.os == 'Linux'
         run: npm audit --audit-level=high

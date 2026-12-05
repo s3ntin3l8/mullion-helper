@@ -31,6 +31,12 @@ protection check yet — it needs a stretch of real runs to prove non-flaky
 first, same reasoning `mullion-session-manager` applied to its own
 `test-windows`/`test-macos` jobs.
 
+`ci-cd.yml` also has its own `frontend-and-worker` job (`ubuntu-latest` +
+`macos-15`): `npm ci`, `npm audit --audit-level=high` (Linux leg only; the
+npm counterpart of the `cargo audit` above, dev deps included), `npm run
+lint`, `npm test`, then stages and executes the worker SEA, asserting the
+macOS JIT entitlement on the macOS leg.
+
 **No CodeQL.** CodeQL has no Rust language support at all (Go, Python,
 JS/TS, C/C++, C#, Java/Kotlin, Swift — not Rust). `cargo audit` (dependency
 vulnerability scanning, wired into `ci-tauri.yml`) is the closest available
