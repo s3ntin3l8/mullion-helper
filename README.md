@@ -105,6 +105,7 @@ again. From `status --json`'s `macosAppWrapper`, the tray menu shows a
 | `active`, intact, node unchanged       | Full Disk Access: Mullion Server                                       |
 | `active`, `stale` (node changed)       | Full Disk Access: Mullion Server — re-grant needed (node changed)      |
 | `active`, missing or bad signature     | Full Disk Access: Mullion Server — refresh needed (wrapper damaged)    |
+| `active`, but the job runs node        | Full Disk Access: Mullion Server — not in use (re-run the installer)   |
 | `fallback` (the server runs node)      | Full Disk Access: Mullion Server — not in use (re-run the installer)   |
 | opted out, not macOS, or older Mullion | no line                                                                |
 
@@ -116,8 +117,8 @@ rebuilds the wrapper if it needs it and restarts the server; the window shows
 its progress and, when the wrapper was rebuilt, says to grant Full Disk
 Access again. Mullion builds and signs the wrapper; the tray never does, and
 it can't grant the permission itself (only you can, in System Settings).
-These need Mullion 0.3.75 or later; with an older Mullion there's no line,
-and **Refresh server wrapper** says to update Mullion.
+These need Mullion 0.3.75 or later; an older Mullion doesn't report the
+wrapper, so there's no line and no Full Disk Access section at all.
 
 **Advanced connection settings.** On a computer added to a Mullion server,
 the window's collapsed **Advanced connection settings** shows and changes the

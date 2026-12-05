@@ -11,7 +11,10 @@
 
 use crate::mullion_install::{MacosAppWrapper, WrapperRefreshed};
 use serde::Serialize;
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 /// Emitted with a [`RefreshView`] whenever a refresh starts or ends.
 pub const REFRESH_EVENT: &str = "wrapper-refresh";
@@ -62,6 +65,12 @@ pub fn full_disk_access(wrapper: &MacosAppWrapper) -> Option<FullDiskAccess> {
         })
     };
     match wrapper.state.as_str() {
+        // `state` is what the installer recorded; if the server's job
+        // doesn't run the bundle, a grant to it does nothing, and a refresh
+        // (build + restart) doesn't change the job. Only the installer does.
+        "active" if !wrapper.plist_points_at_wrapper => {
+            line(Some("not in use (re-run the installer)"), true, false)
+        }
         // A missing or broken bundle is rebuilt by the same refresh, and is
         // a new binary too.
         "active" if !wrapper.exists || !wrapper.signature_valid => {
@@ -92,25 +101,40 @@ pub enum RefreshView {
     },
 }
 
+/// How long a finished refresh's outcome is still shown: long enough for a
+/// window opened after a menu-started refresh, not hours later.
+pub const OUTCOME_SHOWN_FOR: Duration = Duration::from_secs(10 * 60);
+
 /// The last refresh, shared between the tray menu and the window: a menu
 /// click starts one before the window may have mounted, so the window reads
-/// this snapshot and then follows [`REFRESH_EVENT`].
+/// this snapshot and then follows [`REFRESH_EVENT`]. A finished outcome
+/// reads as idle after [`OUTCOME_SHOWN_FOR`].
 #[derive(Clone, Default)]
-pub struct WrapperRefresh(Arc<Mutex<RefreshView>>);
+pub struct WrapperRefresh(Arc<Mutex<(RefreshView, Option<Instant>)>>);
 
 impl WrapperRefresh {
     pub fn view(&self) -> RefreshView {
-        self.0.lock().expect("refresh mutex poisoned").clone()
+        self.view_at(Instant::now())
+    }
+
+    fn view_at(&self, now: Instant) -> RefreshView {
+        let (view, finished) = &*self.0.lock().expect("refresh mutex poisoned");
+        match finished {
+            Some(at) if now.saturating_duration_since(*at) >= OUTCOME_SHOWN_FOR => {
+                RefreshView::Idle
+            }
+            _ => view.clone(),
+        }
     }
 
     /// Marks a refresh as running; false if one already is (a second one
     /// would restart the server twice).
     pub fn begin(&self) -> bool {
-        let mut view = self.0.lock().expect("refresh mutex poisoned");
-        if *view == RefreshView::Running {
+        let mut state = self.0.lock().expect("refresh mutex poisoned");
+        if state.0 == RefreshView::Running {
             return false;
         }
-        *view = RefreshView::Running;
+        *state = (RefreshView::Running, None);
         true
     }
 
@@ -123,7 +147,7 @@ impl WrapperRefresh {
                 error: error.clone(),
             },
         };
-        *self.0.lock().expect("refresh mutex poisoned") = view.clone();
+        *self.0.lock().expect("refresh mutex poisoned") = (view.clone(), Some(Instant::now()));
         view
     }
 }
@@ -185,6 +209,19 @@ mod tests {
             assert!(line.needs_attention && line.can_refresh);
         }
 
+        // Recorded as active, but the job runs node: same as fallback.
+        let unused = full_disk_access(&MacosAppWrapper {
+            plist_points_at_wrapper: false,
+            stale: true,
+            ..wrapper("active")
+        })
+        .unwrap();
+        assert_eq!(
+            unused.label,
+            "Full Disk Access: Mullion Server — not in use (re-run the installer)"
+        );
+        assert!(unused.needs_attention && !unused.can_refresh);
+
         let fallback = full_disk_access(&wrapper("fallback")).unwrap();
         assert_eq!(
             fallback.label,
@@ -242,5 +279,11 @@ mod tests {
                 error: "nope".into()
             }
         );
+        // An old outcome isn't what a window opened hours later shows.
+        let later = Instant::now() + OUTCOME_SHOWN_FOR;
+        assert_eq!(refresh.view_at(later), RefreshView::Idle);
+        // A running refresh never expires.
+        assert!(refresh.begin());
+        assert_eq!(refresh.view_at(later), RefreshView::Running);
     }
 }
