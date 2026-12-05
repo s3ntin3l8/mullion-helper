@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion, getName } from "@tauri-apps/api/app";
-import type { AgentSocketList, AgentStatus, BridgeStatus, HostPairingView, MullionUpdateStarted, Settings, UpdateResult } from "./types";
+import type { AgentSocketList, AgentStatus, BridgeStatus, Configured, ConnectionChanges, HostOperationView, HostPairingView, MullionUpdateStarted, Settings, UpdateResult, WrapperRefreshView } from "./types";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 const demoAgentStatus: AgentStatus = { state: "not_detected", label: "Mullion on this computer: not detected" };
@@ -32,6 +32,13 @@ export const api = {
   // Rust opens the URL `mullion-host status` reported; the window never passes one.
   openMullionDashboard: () => invoke<void>("open_mullion_dashboard"),
   updateMullion: () => invoke<MullionUpdateStarted>("update_mullion"),
+  // Rust opens a fixed System Settings URL (macOS); the window never passes one.
+  openFullDiskAccess: () => invoke<void>("open_full_disk_access"),
+  wrapperRefreshStatus: () => inTauri ? invoke<WrapperRefreshView>("wrapper_refresh_status") : Promise.resolve<WrapperRefreshView>({ state: "idle" }),
+  refreshServerWrapper: () => invoke<WrapperRefreshView>("refresh_server_wrapper"),
+  connectionSettings: () => invoke<Configured>("get_connection_settings"),
+  saveConnectionSettings: (changes: ConnectionChanges) => invoke<Configured>("save_connection_settings", { changes }),
+  hostOperation: () => inTauri ? invoke<HostOperationView>("host_operation") : Promise.resolve<HostOperationView>({ running: null }),
   agentStatus: () => inTauri ? invoke<AgentStatus>("agent_status") : Promise.resolve(demoAgentStatus),
   diagnosticsPath: () => inTauri ? invoke<string>("diagnostics_path") : Promise.resolve(null),
   version: () => inTauri ? getVersion() : Promise.resolve(null),

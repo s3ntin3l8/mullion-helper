@@ -40,6 +40,12 @@ const { mockApi } = vi.hoisted(() => {
       cancelHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
       confirmHostPairing: vi.fn<(generation: number, replaceExisting: boolean) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
       openMullionDashboard: vi.fn(async (): Promise<void> => undefined),
+      wrapperRefreshStatus: vi.fn(async () => ({ state: "idle" as const })),
+      refreshServerWrapper: vi.fn(async () => ({ state: "idle" as const })),
+      openFullDiskAccess: vi.fn(async (): Promise<void> => undefined),
+      hostOperation: vi.fn(async () => ({ running: null })),
+      connectionSettings: vi.fn(async () => ({ result: "update_mullion" as const })),
+      saveConnectionSettings: vi.fn(async () => ({ result: "update_mullion" as const })),
       updateMullion: vi.fn(async () => ({ version: "1.3.0" as string | null, phase: "downloading" as string | null })),
     },
   };
@@ -57,6 +63,9 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 afterEach(() => {
   mockApi.isDesktop = false;
   vi.clearAllMocks();
+  // Several components subscribe to the agent status, so tests set it with
+  // mockResolvedValue; put the default back for the next test.
+  mockApi.agentStatus.mockImplementation(async (): Promise<AgentStatus> => ({ state: "not_detected", label: "Mullion on this computer: not detected" }));
 });
 
 const connectedStatus: BridgeStatus = { state: "connected", base_url: "https://mullion.example", bridge_id: "bridge-123", detail: null, retry_in_ms: null, updated_at: new Date().toISOString(), agent_identities: null, consecutive_connect_failures: 0 };
@@ -348,8 +357,8 @@ describe("Mullion window", () => {
   it("shows Mullion's update next to the tray's in one Updates section", async () => {
     mockApi.updateStatus.mockResolvedValueOnce({ available: true, version: "9.0.0", notes: null });
     const agent: AgentStatus = { state: "connected", primary: "https://m.example.com", sessions: 1, label: "Mullion on this computer: connected", version: "1.2.3", has_dashboard: true, update_target: "1.3.0", can_update: true };
-    // HostPairing and Updates each ask once.
-    mockApi.agentStatus.mockResolvedValueOnce(agent).mockResolvedValueOnce(agent);
+    // HostPairing, FullDiskAccess, ConnectionSettings and Updates each ask.
+    mockApi.agentStatus.mockResolvedValue(agent);
     const user = userEvent.setup();
     render(<App />);
     const section = await screen.findByRole("region", { name: "Updates" });
@@ -363,13 +372,24 @@ describe("Mullion window", () => {
 
   it("shows a running Mullion update's phase instead of the button", async () => {
     const agent: AgentStatus = { state: "connected", label: "Mullion on this computer: connected", update_target: "1.3.0", update_phase: "downloading", can_update: true };
-    // HostPairing and Updates each ask once.
-    mockApi.agentStatus.mockResolvedValueOnce(agent).mockResolvedValueOnce(agent);
+    // HostPairing, FullDiskAccess, ConnectionSettings and Updates each ask.
+    mockApi.agentStatus.mockResolvedValue(agent);
     render(<App />);
     const section = await screen.findByRole("region", { name: "Updates" });
     expect(await within(section).findByText("Updating Mullion…")).toBeVisible();
     expect(within(section).getByText("downloading")).toBeVisible();
     expect(within(section).queryByRole("button", { name: "Update Mullion" })).not.toBeInTheDocument();
+  });
+
+  it("shows Full Disk Access for Mullion Server and the collapsed connection settings for an agent", async () => {
+    const agent: AgentStatus = { state: "connected", label: "Mullion on this computer: connected", can_configure: true, full_disk_access: { label: "Full Disk Access: Mullion Server — re-grant needed (node changed)", path: "/Users/me/opt/mullion/Mullion Server.app", needs_attention: true, can_refresh: true } };
+    mockApi.agentStatus.mockResolvedValue(agent);
+    render(<App />);
+    const section = await screen.findByRole("region", { name: "Full Disk Access" });
+    expect(within(section).getByRole("heading")).toHaveTextContent("re-grant needed (node changed)");
+    const summary = screen.getByText("Advanced connection settings");
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    expect(mockApi.connectionSettings).not.toHaveBeenCalled();
   });
 
   it("has no Updates section when nothing needs updating", async () => {

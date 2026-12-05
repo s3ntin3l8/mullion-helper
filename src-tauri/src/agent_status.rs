@@ -12,6 +12,7 @@
 use crate::mullion_install::{
     HostStatus, Leftover, Locator, Observation, SharedObservation, StatusReport,
 };
+use crate::server_wrapper::{self, FullDiskAccess};
 use crate::tray_status::AgentAttention;
 use serde::Serialize;
 use serde_json::Value;
@@ -144,6 +145,14 @@ pub struct AgentReport {
     pub update_phase: Option<String>,
     /// `mullion-host update` can run (there is a CLI to run it).
     pub can_update: bool,
+    /// macOS: the "Full Disk Access: Mullion Server" line, from
+    /// `macosAppWrapper`. `None`: no line (not macOS, opted out, or a
+    /// Mullion too old to report it).
+    pub full_disk_access: Option<FullDiskAccess>,
+    /// An agent installed with `mullion-host`: its connection settings can
+    /// be changed through `agent configure` (which an older Mullion lacks;
+    /// the window says so when it asks).
+    pub can_configure: bool,
 }
 
 impl AgentReport {
@@ -155,6 +164,8 @@ impl AgentReport {
             update_target: None,
             update_phase: None,
             can_update: false,
+            full_disk_access: None,
+            can_configure: false,
         }
     }
 
@@ -198,6 +209,8 @@ impl AgentReport {
             update_target: self.update_target.clone(),
             update_phase: self.update_phase.clone(),
             can_update: self.can_update,
+            full_disk_access: self.full_disk_access.clone(),
+            can_configure: self.can_configure,
         }
     }
 }
@@ -217,6 +230,9 @@ pub struct AgentStatusView {
     #[serde(skip_serializing_if = "Option::is_none")]
     update_phase: Option<String>,
     can_update: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    full_disk_access: Option<FullDiskAccess>,
+    can_configure: bool,
 }
 
 /// An http(s) URL, or nothing.
@@ -270,6 +286,11 @@ pub fn report_from_host_status(status: &HostStatus) -> AgentReport {
             .then(|| status.update_phase.clone())
             .flatten(),
         can_update: status.installed,
+        full_disk_access: status
+            .macos_app_wrapper
+            .as_ref()
+            .and_then(server_wrapper::full_disk_access),
+        can_configure: status.installed && status.role.as_deref() == Some("agent"),
     }
 }
 
@@ -964,6 +985,50 @@ mod tests {
             "\"dashboardUrl\": \"file:///etc/passwd\"",
         ));
         assert_eq!(odd.dashboard_url, None);
+    }
+
+    #[test]
+    fn the_wrapper_check_becomes_the_full_disk_access_line() {
+        use crate::mullion_install::tests::README_STATUS;
+        let with = |wrapper: &str| {
+            report_from_host_status(&host_status(&README_STATUS.replacen(
+                '{',
+                &format!(r#"{{"macosAppWrapper": {wrapper},"#),
+                1,
+            )))
+        };
+        let stale = with(
+            r#"{"path":"/Users/me/opt/mullion/Mullion Server.app","exists":true,"signatureValid":true,"plistPointsAtWrapper":true,"state":"active","nodeSource":"/a","currentNode":"/b","stale":true}"#,
+        );
+        let line = stale.full_disk_access.clone().unwrap();
+        assert_eq!(
+            line.label,
+            "Full Disk Access: Mullion Server — re-grant needed (node changed)"
+        );
+        let view = serde_json::to_value(stale.view()).unwrap();
+        assert_eq!(
+            view["full_disk_access"]["path"],
+            "/Users/me/opt/mullion/Mullion Server.app"
+        );
+        assert_eq!(view["full_disk_access"]["can_refresh"], true);
+        assert_eq!(view["can_configure"], true);
+        // Not macOS, opted out, or an older Mullion: no line, nothing sent.
+        for absent in [
+            with("null"),
+            report_from_host_status(&host_status(README_STATUS)),
+        ] {
+            assert_eq!(absent.full_disk_access, None);
+            assert!(serde_json::to_value(absent.view())
+                .unwrap()
+                .get("full_disk_access")
+                .is_none());
+        }
+        // A primary's connection settings aren't an agent's.
+        let primary = report_from_host_status(&host_status(
+            &README_STATUS.replace("\"role\": \"agent\"", "\"role\": \"primary\""),
+        ));
+        assert!(!primary.can_configure);
+        assert!(!AgentReport::bare(AgentStatus::NotDetected).can_configure);
     }
 
     #[test]

@@ -2,22 +2,30 @@ mod agent_status;
 mod agent_tooling;
 mod autostart_rename;
 mod child_run;
+mod connection_settings;
 mod headless_process;
+mod host_operations;
 mod host_pairing;
 mod link_delivery;
 mod main_window;
 mod migration;
 mod mullion_install;
 mod pairing_link;
+mod server_wrapper;
 mod supervisor;
 mod tray_status;
 mod updates;
 
 use agent_status::{AgentReport, AgentStatusSource, AgentStatusView, ReadyEndpointProbe};
 use agent_tooling::DeferredTooling;
+use connection_settings::ServerChangeConfirmations;
+use host_operations::{HostOperations, Operation, OperationView};
 use host_pairing::{HostPairing, HostPairingView, PairingEvent};
 use main_window::MainWindow;
-use mullion_install::{Locator, SharedObservation, UpdateStarted};
+use mullion_install::{
+    Configured, ConnectionChanges, HostCli, Locator, SharedObservation, UpdateStarted,
+};
+use server_wrapper::{RefreshView, WrapperRefresh};
 use std::sync::{Arc, Mutex, OnceLock};
 use supervisor::{AgentSocketList, BridgeStatus, Settings, Supervisor};
 use tauri::{
@@ -136,9 +144,15 @@ async fn confirm_host_pairing(
     replace_existing: bool,
     pairing: tauri::State<'_, HostPairing>,
 ) -> Result<HostPairingView, String> {
+    // Adding this computer restarts (or installs) Mullion: not while another
+    // operation does.
+    let guard = app
+        .state::<HostOperations>()
+        .begin(Operation::AddToServer)?;
     // The tooling can run an installer; keep it off the main thread.
     let pairing = pairing.inner().clone();
     let result = run_blocking(move || pairing.confirm(generation, replace_existing)).await;
+    drop(guard);
     if let Some(source) = app.try_state::<AgentStatusSource>() {
         // A pairing restarts the agent: follow its channel coming up.
         source.refresh_burst();
@@ -168,6 +182,18 @@ async fn update_mullion(app: tauri::AppHandle) -> Result<UpdateStarted, String> 
 }
 
 async fn start_mullion_update(app: tauri::AppHandle) -> Result<UpdateStarted, String> {
+    // Held while `update` starts it; after that, `update_phase` keeps
+    // refresh and save waiting.
+    let guard = app
+        .state::<HostOperations>()
+        .begin(Operation::MullionUpdate);
+    let guard = match guard {
+        Ok(guard) => guard,
+        Err(error) => {
+            log::info!("not updating Mullion: another operation is running");
+            return Err(error);
+        }
+    };
     let locator = app
         .try_state::<Locator>()
         .ok_or("Mullion is still starting.")?
@@ -183,6 +209,7 @@ async fn start_mullion_update(app: tauri::AppHandle) -> Result<UpdateStarted, St
         cli.update()
     })
     .await;
+    drop(guard);
     match &result {
         Ok(_) => log::info!("started updating Mullion"),
         Err(error) => log::warn!("updating Mullion failed: {error}"),
@@ -191,6 +218,203 @@ async fn start_mullion_update(app: tauri::AppHandle) -> Result<UpdateStarted, St
         source.refresh();
     }
     result
+}
+
+/// `mullion-host` for the install this tray found.
+fn locate_host_cli(
+    app: &tauri::AppHandle,
+) -> Result<impl FnOnce() -> Result<HostCli, String>, String> {
+    let locator = app
+        .try_state::<Locator>()
+        .ok_or("Mullion is still starting.")?
+        .inner()
+        .clone();
+    // Finding it reads files: the caller runs this off the main thread.
+    Ok(move || {
+        locator
+            .find()
+            .and_then(|install| install.host_cli())
+            .ok_or_else(|| "Update Mullion to use this.".to_string())
+    })
+}
+
+/// Opens System Settings → Privacy & Security → Full Disk Access (macOS).
+#[tauri::command]
+fn open_full_disk_access(app: tauri::AppHandle) -> Result<(), String> {
+    open_full_disk_access_pane(&app)
+}
+
+/// The one way to open the Privacy pane. The URL is a constant, checked by
+/// scheme like `open_dashboard` checks http(s): nothing the window or
+/// Mullion says can turn this into opening something else.
+fn open_full_disk_access_pane(app: &tauri::AppHandle) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Full Disk Access is a macOS setting.".into());
+    }
+    let url = server_wrapper::settings_url(server_wrapper::FULL_DISK_ACCESS_PANE)
+        .ok_or("refusing to open a URL that isn't System Settings")?;
+    app.opener().open_url(url, None::<&str>).map_err(|error| {
+        log::warn!("could not open Full Disk Access settings: {error}");
+        format!("Couldn't open System Settings: {error}")
+    })
+}
+
+#[tauri::command]
+fn wrapper_refresh_status(refresh: tauri::State<'_, WrapperRefresh>) -> RefreshView {
+    refresh.view()
+}
+
+/// Asks Mullion to rebuild "Mullion Server.app" if it needs it
+/// (`mullion-host wrapper refresh`); the outcome follows in
+/// `wrapper-refresh`.
+#[tauri::command]
+async fn refresh_server_wrapper(app: tauri::AppHandle) -> Result<RefreshView, String> {
+    start_wrapper_refresh(app).await
+}
+
+/// Refresh and save restart Mullion: not while it updates itself, while a
+/// pairing is redeemed, or while another operation runs.
+fn begin_restarting_operation(
+    app: &tauri::AppHandle,
+    operation: Operation,
+) -> Result<host_operations::OperationGuard, String> {
+    if let Some(source) = app.try_state::<AgentStatusSource>() {
+        let redeeming = matches!(
+            app.state::<HostPairing>().view(),
+            HostPairingView::Redeeming { .. }
+        );
+        host_operations::refuse_while_mullion_busy(&source.report(), redeeming)?;
+    }
+    app.state::<HostOperations>().begin(operation)
+}
+
+async fn start_wrapper_refresh(app: tauri::AppHandle) -> Result<RefreshView, String> {
+    let guard =
+        begin_restarting_operation(&app, Operation::WrapperRefresh).inspect_err(|error| {
+            log::info!("not refreshing the Mullion Server wrapper: {error}");
+        })?;
+    let refresh = app.state::<WrapperRefresh>().inner().clone();
+    // The guard makes this the only refresh.
+    refresh.begin();
+    let _ = app.emit(server_wrapper::REFRESH_EVENT, RefreshView::Running);
+    let cli = locate_host_cli(&app);
+    let result = run_blocking(move || cli?()?.wrapper_refresh()).await;
+    match &result {
+        Ok(outcome) => log::info!(
+            "refreshed the Mullion Server wrapper (rebuilt: {}, restarted: {})",
+            outcome.rebuilt,
+            outcome.restarted
+        ),
+        Err(error) => log::warn!("refreshing the Mullion Server wrapper failed: {error}"),
+    }
+    let view = refresh.finish(&result);
+    drop(guard);
+    let _ = app.emit(server_wrapper::REFRESH_EVENT, &view);
+    if let Some(source) = app.try_state::<AgentStatusSource>() {
+        // The server restarted: follow it coming back.
+        source.refresh_burst();
+    }
+    Ok(view)
+}
+
+/// The Mullion operation in flight, if any (the window disables its
+/// buttons; `host-operation` follows it).
+#[tauri::command]
+fn host_operation(ops: tauri::State<'_, HostOperations>) -> OperationView {
+    ops.view()
+}
+
+/// The agent's connection settings as `agent configure --json` reports
+/// them (no option: nothing is written).
+#[tauri::command]
+async fn get_connection_settings(app: tauri::AppHandle) -> Result<Configured, String> {
+    let cli = locate_host_cli(&app);
+    run_blocking(move || cli?()?.agent_configure(&ConnectionChanges::default())).await
+}
+
+/// Changes the agent's connection settings through `agent configure`, the
+/// one writer of its `.env`. The window sends only what the user changed;
+/// Rust validates it, and passes `--force` only for a server change the
+/// user confirmed (see `connection_settings`).
+#[tauri::command]
+async fn save_connection_settings(
+    app: tauri::AppHandle,
+    changes: ConnectionChanges,
+) -> Result<Configured, String> {
+    changes.validate()?;
+    let guard = begin_restarting_operation(&app, Operation::ConnectionSettings)?;
+    let cli = locate_host_cli(&app);
+    let handle = app.clone();
+    let result = run_blocking(move || {
+        handle
+            .state::<ServerChangeConfirmations>()
+            .save(changes, |changes| cli?()?.agent_configure(changes))
+    })
+    .await;
+    drop(guard);
+    match &result {
+        Ok(Configured::Ok {
+            changed, restarted, ..
+        }) => {
+            log::info!("changed Mullion's connection settings: {changed:?}");
+            if *restarted {
+                if let Some(source) = app.try_state::<AgentStatusSource>() {
+                    source.refresh_burst();
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) => log::warn!("changing Mullion's connection settings failed: {error}"),
+    }
+    result
+}
+
+/// The tray's "Full Disk Access: Mullion Server" submenu (macOS). Inserted
+/// only while `mullion-host` reports a wrapper, so there is no line at all
+/// elsewhere, for an opted-out wrapper, or on an older Mullion.
+struct FullDiskAccessMenu {
+    menu: Menu<tauri::Wry>,
+    submenu: Submenu<tauri::Wry>,
+    refresh: MenuItem<tauri::Wry>,
+    shown: Mutex<bool>,
+}
+
+/// Where the submenu goes: under "Open dashboard".
+const FULL_DISK_ACCESS_MENU_POSITION: usize = 3;
+
+/// "Refresh server wrapper" can be clicked: Mullion would run it, and
+/// neither an update nor another operation is in flight.
+fn wrapper_refresh_enabled(report: &AgentReport, busy: Option<Operation>) -> bool {
+    report
+        .full_disk_access
+        .as_ref()
+        .is_some_and(|line| line.can_refresh)
+        && report.update_phase.is_none()
+        && busy.is_none()
+}
+
+impl FullDiskAccessMenu {
+    fn update(&self, report: &AgentReport, busy: Option<Operation>) {
+        let mut shown = self.shown.lock().expect("menu mutex poisoned");
+        match &report.full_disk_access {
+            Some(line) => {
+                let _ = self.submenu.set_text(&line.label);
+                let _ = self
+                    .refresh
+                    .set_enabled(wrapper_refresh_enabled(report, busy));
+                if !*shown {
+                    *shown = self
+                        .menu
+                        .insert(&self.submenu, FULL_DISK_ACCESS_MENU_POSITION)
+                        .is_ok();
+                }
+            }
+            None if *shown => {
+                *shown = self.menu.remove(&self.submenu).is_err();
+            }
+            None => {}
+        }
+    }
 }
 
 /// The tray's "Updates" submenu items.
@@ -238,6 +462,10 @@ fn on_agent_report(app: &tauri::AppHandle, report: &AgentReport) {
         let (text, enabled) = mullion_update_menu(report);
         let _ = menu.mullion.set_text(text);
         let _ = menu.mullion.set_enabled(enabled);
+    }
+    if let Some(menu) = app.try_state::<FullDiskAccessMenu>() {
+        let busy = app.state::<HostOperations>().current();
+        menu.update(report, busy);
     }
 }
 
@@ -455,6 +683,9 @@ pub fn run() {
         // deliver a link before setup has run.
         .manage(host_pairing(Arc::clone(&app_handle), tooling))
         .manage(Updates::default())
+        .manage(WrapperRefresh::default())
+        .manage(HostOperations::default())
+        .manage(ServerChangeConfirmations::default())
         // First in the chain: this is the app's only logging facility, and
         // registering it early means every plugin/setup step after this one
         // can log through it too.
@@ -516,7 +747,13 @@ pub fn run() {
             confirm_host_pairing,
             agent_status,
             open_mullion_dashboard,
-            update_mullion
+            update_mullion,
+            open_full_disk_access,
+            wrapper_refresh_status,
+            refresh_server_wrapper,
+            get_connection_settings,
+            save_connection_settings,
+            host_operation
         ])
         .on_window_event(|window, event| {
             if window.label() != "main" {
@@ -648,6 +885,45 @@ pub fn run() {
                     &quit_item,
                 ],
             )?;
+            let full_disk_access_item = MenuItem::with_id(
+                app,
+                "open_full_disk_access",
+                "Open Full Disk Access settings…",
+                true,
+                None::<&str>,
+            )?;
+            let refresh_wrapper_item = MenuItem::with_id(
+                app,
+                "refresh_server_wrapper",
+                "Refresh server wrapper",
+                true,
+                None::<&str>,
+            )?;
+            let full_disk_access_menu = Submenu::with_items(
+                app,
+                "Full Disk Access: Mullion Server",
+                true,
+                &[&full_disk_access_item, &refresh_wrapper_item],
+            )?;
+            app.manage(FullDiskAccessMenu {
+                menu: menu.clone(),
+                submenu: full_disk_access_menu,
+                refresh: refresh_wrapper_item,
+                shown: Mutex::new(false),
+            });
+            let operations_app = app.handle().clone();
+            app.state::<HostOperations>()
+                .on_change(Box::new(move |view: OperationView| {
+                    // The tray's refresh item and the window follow every
+                    // start and end.
+                    if let (Some(menu), Some(source)) = (
+                        operations_app.try_state::<FullDiskAccessMenu>(),
+                        operations_app.try_state::<AgentStatusSource>(),
+                    ) {
+                        menu.update(&source.report(), view.running);
+                    }
+                    let _ = operations_app.emit(host_operations::EVENT, view);
+                }));
             let tray_status =
                 tray_status::TrayStatus::new(app.handle().clone(), status_item, &initial_status);
             app.manage(DashboardItem(open_dashboard_item.clone()));
@@ -698,6 +974,21 @@ pub fn run() {
                         if let Some(url) = dashboard_url(app) {
                             open_dashboard(app, &url);
                         }
+                    }
+                    "open_full_disk_access" => {
+                        // Errors are logged; the window repeats the hint.
+                        let _ = open_full_disk_access_pane(app);
+                        show_main(app);
+                    }
+                    "refresh_server_wrapper" => {
+                        // The window shows the progress and the outcome.
+                        show_main(app);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            // A refusal is logged; the item is disabled
+                            // while anything else runs.
+                            let _ = start_wrapper_refresh(app).await;
+                        });
                     }
                     "toggle" => {
                         let supervisor = app.state::<Supervisor>();
@@ -1025,6 +1316,32 @@ mod tests {
             mullion_update_menu(&report),
             ("Updating Mullion (downloading)…".into(), false)
         );
+    }
+
+    #[test]
+    fn the_refresh_item_waits_for_updates_and_other_operations() {
+        let mut report = AgentReport::bare(agent_status::AgentStatus::NotDetected);
+        assert!(!wrapper_refresh_enabled(&report, None));
+        report.full_disk_access = Some(server_wrapper::FullDiskAccess {
+            label: "Full Disk Access: Mullion Server".into(),
+            path: None,
+            needs_attention: false,
+            can_refresh: true,
+        });
+        assert!(wrapper_refresh_enabled(&report, None));
+        for busy in [
+            Operation::WrapperRefresh,
+            Operation::ConnectionSettings,
+            Operation::AddToServer,
+            Operation::MullionUpdate,
+        ] {
+            assert!(!wrapper_refresh_enabled(&report, Some(busy)), "{busy:?}");
+        }
+        report.update_phase = Some("installing".into());
+        assert!(!wrapper_refresh_enabled(&report, None));
+        report.update_phase = None;
+        report.full_disk_access.as_mut().unwrap().can_refresh = false;
+        assert!(!wrapper_refresh_enabled(&report, None));
     }
 
     #[test]
