@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BLOCKED_COPY, EXPIRED_COPY, HostPairing } from "./HostPairing";
 import type { AgentStatus, HostPairingView } from "./types";
 
-const CODE = "0123456789abcdef".repeat(4);
+const CODE = "c0de".repeat(16);
 const LINK = `mullion://pair?url=${encodeURIComponent("https://m.example.com")}&code=${CODE}`;
 
 const { mockApi } = vi.hoisted(() => ({
@@ -47,7 +47,7 @@ describe("HostPairing", () => {
     // "Add this computer to Mullion", never "pair": the SSH bridge owns that word.
     expect(container.textContent).not.toMatch(/\bpair\b/i);
 
-    await user.click(screen.getByRole("button", { name: "Add this computer" }));
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
     expect(run).toHaveBeenCalledTimes(1);
     expect(mockApi.confirmHostPairing).toHaveBeenCalledTimes(1);
     expect(await screen.findByText("Paste a pairing link")).toBeInTheDocument();
@@ -67,10 +67,10 @@ describe("HostPairing", () => {
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   });
 
-  it("explains the blocked state and offers to try again", async () => {
+  it("explains the blocked state and still offers Confirm", async () => {
     renderWith(pending({ blocked: "not available" }));
     expect(await screen.findByText(BLOCKED_COPY)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
   });
 
   it("explains an expired link", async () => {

@@ -337,7 +337,7 @@ describe("Mullion Helper window", () => {
     const heading = await screen.findByText(/Add this computer to the Mullion server at/);
     const card = container.querySelector(".status-card");
     expect(heading.compareDocumentPosition(card!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Add this computer" }));
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(mockApi.endUiOperation).toHaveBeenCalledWith(1, true));
     expect(mockApi.beginUiOperation).toHaveBeenCalled();
     expect(mockApi.confirmHostPairing).toHaveBeenCalledOnce();

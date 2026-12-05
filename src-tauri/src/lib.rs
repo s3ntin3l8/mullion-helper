@@ -368,6 +368,7 @@ pub fn run() {
         })
         .setup(move |app| {
             let _ = app_handle.set(app.handle().clone());
+            app.state::<HostPairing>().log_tooling_availability();
             // Belt-and-braces alongside `Info.plist`'s `LSUIElement` key:
             // that key is advisory metadata LaunchServices applies from its
             // own cached registration for the bundle, which is populated at

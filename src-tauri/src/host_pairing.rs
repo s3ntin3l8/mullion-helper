@@ -326,13 +326,18 @@ impl HostPairing {
     }
 
     fn with_timers(tooling: Arc<dyn AgentTooling>, emit: Emit, arm_timers: bool) -> Self {
-        log::info!("agent tooling availability: {:?}", tooling.status());
         Self(Arc::new(Shared {
             core: Mutex::new(Core::default()),
             tooling,
             emit,
             arm_timers,
         }))
+    }
+
+    /// Logs what the wired tooling reports. Called from setup, once the log
+    /// plugin exists.
+    pub fn log_tooling_availability(&self) {
+        log::info!("agent tooling availability: {:?}", self.0.tooling.status());
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Core> {
@@ -879,6 +884,79 @@ mod tests {
             .unwrap();
         core.cancel(start).unwrap();
         assert_eq!(core.on_timer(generation, start), None);
+    }
+
+    /// Blocks inside `pair` until released, so a test can act while a
+    /// confirm is in flight.
+    struct BlockingTooling {
+        entered: Mutex<std::sync::mpsc::Sender<()>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl AgentTooling for BlockingTooling {
+        fn status(&self) -> ToolingAvailability {
+            ToolingAvailability::Available
+        }
+
+        fn pair(
+            &self,
+            _origin: &str,
+            _code: &pairing_link::PairingCode,
+            _progress: &mut dyn FnMut(ToolingStep),
+        ) -> Result<(), ToolingError> {
+            self.entered.lock().unwrap().send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Err(ToolingError::NotAvailable {
+                reason: "not installed".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn the_lock_is_free_while_the_tooling_runs_and_redeeming_refuses_other_changes() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let pairing = HostPairing::with_timers(
+            Arc::new(BlockingTooling {
+                entered: Mutex::new(entered_tx),
+                release: Mutex::new(release_rx),
+            }),
+            Arc::new(|_| {}),
+            false,
+        );
+        pairing.ingest(&link_for("https://a.test")).unwrap();
+        let confirming = {
+            let pairing = pairing.clone();
+            std::thread::spawn(move || pairing.confirm())
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("tooling was never called");
+
+        // None of these may block on the in-flight confirm.
+        assert!(matches!(
+            pairing.view(),
+            HostPairingView::Redeeming { ref server_origin, .. } if server_origin == "https://a.test"
+        ));
+        assert_eq!(
+            pairing.ingest(&link_for("https://b.test")).unwrap_err(),
+            BUSY
+        );
+        assert_eq!(
+            pairing.ingest_parts("https://b.test", CODE).unwrap_err(),
+            BUSY
+        );
+        assert_eq!(pairing.cancel().unwrap_err(), REDEEMING);
+        assert_eq!(pairing.confirm().unwrap_err(), REDEEMING);
+
+        release_tx.send(()).unwrap();
+        let view = confirming.join().unwrap().unwrap();
+        assert!(matches!(
+            view,
+            HostPairingView::Pending { ref server_origin, blocked: Some(_), .. }
+                if server_origin == "https://a.test"
+        ));
+        assert_eq!(pairing.view(), view);
     }
 
     #[test]

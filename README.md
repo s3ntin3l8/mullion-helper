@@ -39,7 +39,7 @@ Mullion Helper registers the `mullion://` URL scheme. In Mullion, **Settings →
 Hosts → Add host** shows a one-time link
 (`mullion://pair?url=<server>&code=<code>`) with an **Open in Helper** button.
 Opening it shows the Helper window with a confirm step naming the exact
-server: nothing happens until you choose **Add this computer**, because any web
+server: nothing happens until you choose **Confirm**, because any web
 page can open a `mullion://` link. A link that isn't confirmed is dropped after
 10 minutes. If the button doesn't reach the Helper, use **Paste a pairing
 link** in the window (the whole link, or the server URL and code).

@@ -188,8 +188,9 @@ pub(crate) mod tests {
         }
     }
 
+    // Low-entropy on purpose: detect-secrets flags random-looking hex.
     pub(crate) const CODE: &str =
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        "c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de";
 
     pub(crate) fn link_for(origin: &str) -> String {
         format!(
