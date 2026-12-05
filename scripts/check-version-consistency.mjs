@@ -53,3 +53,36 @@ if (mismatches.length > 0) {
   throw new Error(`Release versions are inconsistent: ${detail}`);
 }
 console.log(`Release versions agree at ${expected}.`);
+
+// `tauri build` refuses to run when an @tauri-apps/* npm package and its Rust
+// crate differ in major.minor ("Found version mismatched Tauri packages"). PR
+// CI only runs `cargo build`, so without this check a grouped dependency bump
+// (e.g. @tauri-apps/api 2.13 while the tauri crate is still 2.12) passes CI and
+// first fails in the release job, after the release is already published.
+const TAURI_PAIRS = [["@tauri-apps/api", "tauri"]];
+for (const name of Object.keys(packageLock.packages ?? {})) {
+  // Top-level installs only (node_modules/@tauri-apps/plugin-x), not nested copies.
+  const plugin = name.match(/^node_modules\/@tauri-apps\/plugin-([^/]+)$/)?.[1];
+  if (plugin) TAURI_PAIRS.push([`@tauri-apps/plugin-${plugin}`, `tauri-plugin-${plugin}`]);
+}
+const majorMinor = (version) => version?.split(".").slice(0, 2).join(".");
+const tauriMismatches = [];
+for (const [npmName, crateName] of TAURI_PAIRS) {
+  const npmVersion = packageLock.packages?.[`node_modules/${npmName}`]?.version;
+  let crateVersion;
+  try {
+    crateVersion = tomlVersion("src-tauri/Cargo.lock", crateName);
+  } catch {
+    continue; // JS-only package with no Rust counterpart in this app
+  }
+  if (npmVersion && majorMinor(npmVersion) !== majorMinor(crateVersion)) {
+    tauriMismatches.push(`${npmName} ${npmVersion} vs ${crateName} ${crateVersion}`);
+  }
+}
+if (tauriMismatches.length > 0) {
+  throw new Error(
+    `Tauri npm packages and Rust crates must share major.minor (tauri build refuses otherwise): ` +
+      tauriMismatches.join("; "),
+  );
+}
+console.log(`Tauri npm packages match their crates (${TAURI_PAIRS.length} checked).`);
