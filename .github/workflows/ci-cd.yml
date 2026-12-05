@@ -31,6 +31,22 @@ jobs:
           node-version: "26"
           cache: npm
       - run: npm ci
+      # Advisory scan of the whole npm lockfile, the npm counterpart of the
+      # `cargo audit` step in ci-tauri.yml. dependency-review only flags
+      # vulnerabilities a PR's own diff introduces; this also catches a new
+      # advisory published against something already locked, which is how
+      # cross-spawn/zod sat unflagged until #123. Dev deps are included on
+      # purpose (both of those were dev-only, reached via eslint). Like
+      # cargo audit, a newly published advisory can red an unrelated PR --
+      # fix with a lockfile refresh (`npm update <pkg>`), not by lowering
+      # the level. Linux leg only: the lockfile is OS-independent.
+      # npm audit also exits non-zero when the audit endpoint itself errors
+      # (registry 5xx/timeout), so check the log for an actual advisory
+      # before refreshing anything; if outages start biting, switch to
+      # `npm audit --json` and fail on `.metadata.vulnerabilities` instead.
+      - name: Vulnerability scan with npm audit
+        if: runner.os == 'Linux'
+        run: npm audit --audit-level=high
       - run: npm run lint
       - run: npm test
       - run: npm run stage:sidecar

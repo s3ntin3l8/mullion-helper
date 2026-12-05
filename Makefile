@@ -34,8 +34,9 @@ build: ## Build the frontend, then the Tauri app
 dev: ## Run the app in dev mode (requires the tauri-cli: cargo install tauri-cli)
 	cargo tauri dev
 
-vulncheck: ## Scan Rust dependencies for known vulnerabilities (requires: cargo install cargo-audit)
+vulncheck: ## Scan Rust and npm dependencies for known vulnerabilities (requires: cargo install cargo-audit)
 	cd src-tauri && cargo audit
+	npm audit --audit-level=high
 
 clean: ## Remove build artifacts
 	rm -rf dist node_modules

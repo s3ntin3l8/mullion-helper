@@ -8,7 +8,7 @@ workflow rules. This file has the fuller picture.
 Run `make help` for the full list. Key targets: `lint` (`cargo fmt --check` +
 `cargo clippy`), `test` (`cargo test --all-features`), `build` (npm build,
 then `cargo build --release`), `dev` (`cargo tauri dev`), `vulncheck` (`cargo
-audit`).
+audit` + `npm audit --audit-level=high`).
 
 ## Layout
 
@@ -30,6 +30,12 @@ genuinely different). The `build` matrix is **not** a required branch
 protection check yet — it needs a stretch of real runs to prove non-flaky
 first, same reasoning `mullion-session-manager` applied to its own
 `test-windows`/`test-macos` jobs.
+
+`ci-cd.yml` also has its own `frontend-and-worker` job (`ubuntu-latest` +
+`macos-15`): `npm ci`, `npm audit --audit-level=high` (Linux leg only; the
+npm counterpart of the `cargo audit` above, dev deps included), `npm run
+lint`, `npm test`, then stages and executes the worker SEA, asserting the
+macOS JIT entitlement on the macOS leg.
 
 **No CodeQL.** CodeQL has no Rust language support at all (Go, Python,
 JS/TS, C/C++, C#, Java/Kotlin, Swift — not Rust). `cargo audit` (dependency
