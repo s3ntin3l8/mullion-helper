@@ -16,9 +16,15 @@ see that repo for the underlying tooling conventions (CI, blueprints, pre-commit
 
 ## Install
 
-- **macOS:** Apple Silicon, macOS 13.5+. Open the DMG and drag Mullion Helper
-  to Applications.
-- **Windows:** Windows 10/11 x64. Run the NSIS `setup.exe` installer.
+These links resolve to the newest release that ships installers; after the
+first install the built-in updater keeps the app current.
+
+- **macOS:** Apple Silicon, macOS 13.5+ —
+  [mullion-helper-arm64.dmg](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-arm64.dmg).
+  Open the DMG and drag Mullion Helper to Applications.
+- **Windows:** Windows 10/11 x64 —
+  [mullion-helper-setup-x64.exe](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-setup-x64.exe).
+  Run the NSIS installer.
 
 Preview builds are ad-hoc signed on macOS and unsigned on Windows. Platform
 identity signing and notarization are tracked separately; in-app updates are
