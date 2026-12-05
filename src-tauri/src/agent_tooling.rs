@@ -213,7 +213,7 @@ fn says_installer_too_old(line: &str) -> bool {
 /// `mullion-host pair`'s human "==> paired host <id>" line, which
 /// `install.sh` passes through as an `install` log step: the code is spent.
 fn says_paired_host(detail: &str) -> bool {
-    detail.contains("paired host ")
+    detail.trim_start().starts_with("==> paired host ")
 }
 
 pub const INSTALLER_TOO_OLD: &str = "The Mullion installer that is published right now is older than this Helper and can't be run by it yet. Install Mullion with the command shown in Mullion (Settings → Hosts → Add host), then open the link again.";
@@ -271,7 +271,8 @@ fn run_pairing_child(
             run.host_id |= line.host_id;
             run.spent |= line.host_id
                 || (line.step.step == "pair" && line.step.status == StepStatus::Ok)
-                || line.step.detail.as_deref().is_some_and(says_paired_host);
+                || (line.step.status != StepStatus::Fail
+                    && line.step.detail.as_deref().is_some_and(says_paired_host));
             run.installer_too_old |= line
                 .step
                 .detail
@@ -813,7 +814,7 @@ pub fn select(
 }
 
 const UNVERIFIED: &str = "Mullion was installed, but the Helper couldn't check that this computer was added. Check the Hosts list in Mullion — don't use the code again.";
-const INSTALLED_NOT_ADDED: &str = "Mullion was installed, but this computer wasn't added to the server. Generate a new code in Mullion and open the link again.";
+const INSTALLED_NOT_ADDED: &str = "Mullion was installed, but this computer wasn't added to the server yet. Confirm to try again; if Mullion says the code is used or expired, generate a new one.";
 
 /// After the installer exited 0: what the fresh install's `status` says.
 fn verify_installed(
@@ -1336,6 +1337,7 @@ pub(crate) mod tests {
     fn the_installer_passing_on_a_paired_host_line_spends_the_code() {
         assert!(says_paired_host("==> paired host h1"));
         assert!(!says_paired_host("==> Installing"));
+        assert!(!says_paired_host("refused: already paired host h1"));
     }
 
     #[test]
@@ -1668,6 +1670,73 @@ pub(crate) mod tests {
                 assert_eq!(exit_code, Some(exit));
                 assert!(message.contains(&format!("reason {exit}")), "{message}");
                 assert_code_only_on_stdin(&dir);
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+
+        /// An installer that writes `install.json` into its root (its last
+        /// argument), naming `host_cli` (if any) as `hostCli`.
+        fn writing_installer(dir: &Path, host_cli: Option<&Path>) -> InstallerTooling {
+            let script = dir.join("installer.sh");
+            let host_cli = host_cli
+                .map(|host| format!(r#","hostCli":["sh","{}"]"#, host.display()))
+                .unwrap_or_default();
+            std::fs::write(
+                &script,
+                format!(
+                    "cat >/dev/null\nfor root; do :; done\nmkdir -p \"$root\"\nprintf '%s\\n' '{{\"role\":\"agent\",\"version\":\"1.2.3\"{host_cli}}}' > \"$root/install.json\"\necho '{{\"step\":\"install\",\"status\":\"log\",\"detail\":\"==> paired host h1\"}}'\necho '{{\"step\":\"done\",\"status\":\"ok\"}}'\n"
+                ),
+            )
+            .unwrap();
+            InstallerTooling {
+                kind: InstallerKind::Sh,
+                base_url: "https://example.invalid/download/".into(),
+                install_root: dir.join("root"),
+                fetch: Box::new(CopyFetch {
+                    source: script,
+                    urls: Default::default(),
+                }),
+            }
+        }
+
+        #[test]
+        fn local_tooling_verifies_an_install_through_its_status() {
+            for (host_status, expect) in [
+                (Some(README_STATUS.to_string()), "ok"),
+                (
+                    Some(README_STATUS.replace("\"paired\": true", "\"paired\": false")),
+                    "not added",
+                ),
+                (None, "unverified"),
+            ] {
+                let dir = temp_dir("local-verify");
+                let host = dir.join("host.sh");
+                if let Some(status) = &host_status {
+                    std::fs::write(&host, format!("cat <<'EOF'\n{status}\nEOF\n")).unwrap();
+                }
+                let tooling = LocalTooling {
+                    locator: Locator::new(vec![dir.join("root")]),
+                    observation: SharedObservation::default(),
+                    installer: writing_installer(
+                        &dir,
+                        host_status.as_ref().map(|_| host.as_path()),
+                    ),
+                    deadline: PAIR_DEADLINE,
+                };
+                let result = tooling.pair("https://m.example.com", &code(), false, &mut |_| {});
+                match expect {
+                    "ok" => assert_eq!(result, Ok(Paired::default())),
+                    "not added" => assert!(matches!(
+                        result,
+                        Err(ToolingError::Failed { ref message, .. }) if message == INSTALLED_NOT_ADDED
+                    )),
+                    _ => assert_eq!(
+                        result,
+                        Ok(Paired {
+                            warning: Some(UNVERIFIED.into())
+                        })
+                    ),
+                }
                 let _ = std::fs::remove_dir_all(dir);
             }
         }
