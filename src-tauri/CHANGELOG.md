@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.18](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.17...v0.1.18) (2026-12-05)
+
+
+### Features
+
+* **hosts:** handle mullion://pair links with a confirm screen and show local agent status ([#133](https://github.com/s3ntin3l8/mullion-helper/issues/133)) ([263f87c](https://github.com/s3ntin3l8/mullion-helper/commit/263f87c32caecfff4970339c8fb1a28661e23c1c))
+
 ## [0.1.17](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.16...v0.1.17) (2026-12-05)
 
 
