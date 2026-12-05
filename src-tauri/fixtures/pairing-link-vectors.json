@@ -1,0 +1,383 @@
+{
+  "source": "s3ntin3l8/mullion-session-manager src/shared/pairing-link.ts and test/shared/pairing-link.test.ts @ 76f2876a264d05a4dfdff5b53f83d650216667d8",
+  "note": "Expected values come from the upstream reference parser (vendored at src/test/reference/pairing-link.ts). Parts vectors apply String.prototype.trim to both fields, then normalizePairingOrigin and PAIRING_CODE_PATTERN.",
+  "links": [
+    {
+      "name": "upstream: round trip with surrounding spaces",
+      "input": " mullion://pair?url=https%3A%2F%2Fm.example.com%3A8443&code=abababababababababababababababababababababababababababababababab ",
+      "expected": {
+        "url": "https://m.example.com:8443",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "upstream: not a url",
+      "input": "garbage",
+      "expected": null
+    },
+    {
+      "name": "upstream: wrong scheme",
+      "input": "https://pair?url=https%3A%2F%2Fx&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "upstream: wrong action",
+      "input": "mullion://other?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "upstream: missing code",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test",
+      "expected": null
+    },
+    {
+      "name": "upstream: short code",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=abc",
+      "expected": null
+    },
+    {
+      "name": "upstream: non-http url",
+      "input": "mullion://pair?url=ftp%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "upstream: userinfo",
+      "input": "mullion://pair?url=https%3A%2F%2Fu%3Ap%40x.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "upstream: username only",
+      "input": "mullion://pair?url=https%3A%2F%2Fu%40x.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "upstream: extra param",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab&token=x",
+      "expected": null
+    },
+    {
+      "name": "upstream: normalized origin drops path, query and fragment",
+      "input": "mullion://pair?url=HTTPS%3A%2F%2FM.Example.com%3A443%2Fbase%2F%3Fx%3D1%23f&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://m.example.com",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "uppercase scheme",
+      "input": "MULLION://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "uppercase host",
+      "input": "mullion://PAIR?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "path and fragment on the outer link",
+      "input": "mullion://pair/extra/path?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab#frag",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "duplicate url",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&url=https%3A%2F%2Fy.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "duplicate code",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "trailing ampersand",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab&",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "trailing &=",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab&=",
+      "expected": null
+    },
+    {
+      "name": "plus inside the url value",
+      "input": "mullion://pair?url=https://x.test/a+b&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "plus in the host",
+      "input": "mullion://pair?url=https://x+y.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "uppercase hex code",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+      "expected": null
+    },
+    {
+      "name": "code with %0A appended",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab%0A",
+      "expected": null
+    },
+    {
+      "name": "65-char code",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=ababababababababababababababababababababababababababababababababa",
+      "expected": null
+    },
+    {
+      "name": "empty userinfo",
+      "input": "mullion://pair?url=https%3A%2F%2F%3A%40x.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "ipv6 loopback with port and path",
+      "input": "mullion://pair?url=http%3A%2F%2F%5B%3A%3A1%5D%3A3000%2Fx&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "http://[::1]:3000",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "IDN host",
+      "input": "mullion://pair?url=https%3A%2F%2Fb%C3%BCcher.example&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://xn--bcher-kva.example",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "default https port dropped",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test%3A443&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "default http port dropped",
+      "input": "mullion://pair?url=http%3A%2F%2Fx.test%3A80&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "http://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "non-default port kept",
+      "input": "mullion://pair?url=http%3A%2F%2F10.0.0.5%3A4000%2Fx&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "http://10.0.0.5:4000",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "leading BOM",
+      "input": "﻿mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "trailing BOM",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab﻿",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "space then BOM",
+      "input": " ﻿mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "NEL-wrapped link",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "newline-wrapped link",
+      "input": "\nmullion://pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab\r\n",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "empty url",
+      "input": "mullion://pair?url=&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "url key without =",
+      "input": "mullion://pair?url&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "empty code",
+      "input": "mullion://pair?url=https%3A%2F%2Fx.test&code=",
+      "expected": null
+    },
+    {
+      "name": "code first",
+      "input": "mullion://pair?code=abababababababababababababababababababababababababababababababab&url=https%3A%2F%2Fx.test",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "opaque mullion:pair",
+      "input": "mullion:pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "port on pair host",
+      "input": "mullion://pair:1?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "userinfo on outer link",
+      "input": "mullion://u@pair?url=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "javascript url",
+      "input": "mullion://pair?url=javascript%3Aalert(1)&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "file url",
+      "input": "mullion://pair?url=file%3A%2F%2F%2Fetc%2Fpasswd&code=abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "unencoded inner url",
+      "input": "mullion://pair?url=https://x.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "percent-encoded key",
+      "input": "mullion://pair?%75rl=https%3A%2F%2Fx.test&code=abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "no query",
+      "input": "mullion://pair",
+      "expected": null
+    },
+    {
+      "name": "empty string",
+      "input": "",
+      "expected": null
+    },
+    {
+      "name": "whitespace only",
+      "input": "   ",
+      "expected": null
+    }
+  ],
+  "parts": [
+    {
+      "name": "valid",
+      "server_url": "https://x.test",
+      "code": "abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "trims both fields",
+      "server_url": "  https://x.test/path  ",
+      "code": " abababababababababababababababababababababababababababababababab\n",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "BOM on url",
+      "server_url": "﻿https://x.test",
+      "code": "abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "https://x.test",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "http lan",
+      "server_url": "http://192.168.1.10:3000",
+      "code": "abababababababababababababababababababababababababababababababab",
+      "expected": {
+        "url": "http://192.168.1.10:3000",
+        "code": "abababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "name": "userinfo",
+      "server_url": "https://u:p@x.test",
+      "code": "abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "non-http",
+      "server_url": "ftp://x.test",
+      "code": "abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "empty url",
+      "server_url": "",
+      "code": "abababababababababababababababababababababababababababababababab",
+      "expected": null
+    },
+    {
+      "name": "empty code",
+      "server_url": "https://x.test",
+      "code": "",
+      "expected": null
+    },
+    {
+      "name": "uppercase code",
+      "server_url": "https://x.test",
+      "code": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+      "expected": null
+    },
+    {
+      "name": "not a url",
+      "server_url": "x.test",
+      "code": "abababababababababababababababababababababababababababababababab",
+      "expected": null
+    }
+  ]
+}

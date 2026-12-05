@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import type { AgentSocketList, BridgeStatus, Settings } from "./types";
+import type { AgentSocketList, AgentStatus, BridgeStatus, HostPairingView, Settings } from "./types";
 
 const WORKER_CRASH = "Fatal process out of memory: Failed to reserve virtual memory for CodeRange\n----- Native stack trace -----\n1: node::Start(int, char**)\n2: start";
 
@@ -33,6 +33,12 @@ const { mockApi } = vi.hoisted(() => {
       diagnosticsPath: vi.fn(async (): Promise<string | null> => null),
       version: vi.fn(async (): Promise<string | null> => "0.1.10"),
       appName: vi.fn(async (): Promise<string> => "Mullion Helper"),
+      hostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+      agentStatus: vi.fn(async (): Promise<AgentStatus> => ({ state: "not_detected", label: "Mullion on this computer: not detected" })),
+      submitHostPairingLink: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+      submitHostPairingParts: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+      cancelHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+      confirmHostPairing: vi.fn<(generation: number) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
     },
   };
 });
@@ -322,5 +328,18 @@ describe("Mullion Helper window", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Download failed");
     await waitFor(() => expect(mockApi.endUiOperation).toHaveBeenCalledWith(1, false));
     expect(screen.getByRole("button", { name: "Install update" })).toBeEnabled();
+  });
+
+  it("puts a pending request to add this computer above the bridge card and confirms it under the UI guard", async () => {
+    mockApi.hostPairing.mockResolvedValueOnce({ state: "pending", generation: 3, server_origin: "https://m.example.com", expires_at: "2026-12-05T17:40:00Z", insecure_transport: false, existing_pairing: "unknown" });
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    const heading = await screen.findByText(/Add this computer to the Mullion server at/);
+    const card = container.querySelector(".status-card");
+    expect(heading.compareDocumentPosition(card!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(mockApi.endUiOperation).toHaveBeenCalledWith(1, true));
+    expect(mockApi.beginUiOperation).toHaveBeenCalled();
+    expect(mockApi.confirmHostPairing).toHaveBeenCalledExactlyOnceWith(3);
   });
 });

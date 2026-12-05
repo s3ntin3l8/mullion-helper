@@ -5,3 +5,14 @@ export interface AgentCandidate { path: string; label: string; reachable: boolea
 export interface AgentSocketList { candidates: AgentCandidate[]; chosen: string | null; }
 export interface UpdateResult { available: boolean; version: string | null; notes: string | null; }
 export interface Notice { kind: "info" | "error"; summary: string; details?: string; }
+// Never carries the one-time code: the Rust side keeps it in memory only.
+export type HostPairingView =
+  | { state: "idle" }
+  | { state: "pending"; generation: number; server_origin: string; expires_at: string; insecure_transport: boolean; existing_pairing: "unknown"; blocked?: string; error?: string }
+  | { state: "redeeming"; server_origin: string; expires_at: string }
+  | { state: "expired"; server_origin: string };
+export interface ToolingStep { step: string; status: "start" | "ok" | "skip" | "log" | "fail"; detail?: string; }
+export type AgentStatus =
+  | { state: "running"; sessions: number; label: string }
+  | { state: "not_ready"; label: string }
+  | { state: "not_detected"; label: string };

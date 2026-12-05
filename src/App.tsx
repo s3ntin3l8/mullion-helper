@@ -5,6 +5,7 @@ import { api } from "./api";
 import { subscribeWithSnapshot } from "./subscriptions";
 import type { AgentCandidate, BridgeStatus, Notice, Settings, UpdateResult } from "./types";
 import { parseReleaseNotes } from "./releaseNotes";
+import { HostPairing } from "./HostPairing";
 
 const CUSTOM_PATH = "__custom__";
 
@@ -259,6 +260,7 @@ export function App() {
   </>;
   return <main className="shell">
     <header><BrandMark /><div><h1>Mullion Helper</h1><p>Your local SSH-agent bridge</p></div></header>
+    <HostPairing busy={busy} run={perform} />
     <section className="status-card" aria-live="polite">
       <span className={`orb ${status?.state ?? "starting"}${escalatedReconnect ? " escalated" : ""}`} />
       <div className="status-copy"><strong>{status ? labels[status.state] : "Loading…"}</strong><span>{status?.detail ?? (connected ? "Your SSH agent is available to Mullion sessions." : "The tray icon keeps the bridge available in the background.")}</span>{status?.state === "reconnecting" && status.retry_in_ms != null && <small>Retrying in {Math.ceil(status.retry_in_ms / 1000)}s{escalatedReconnect ? " — this has been failing for a while" : ""}</small>}{status?.base_url && <small>{status.base_url}</small>}</div>

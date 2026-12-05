@@ -59,6 +59,11 @@
     ]
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["mullion"]
+      }
+    },
     "updater": {
       "endpoints": [
         "https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/latest.json"

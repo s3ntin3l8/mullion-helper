@@ -4,5 +4,21 @@
 <dict>
 	<key>LSUIElement</key>
 	<true/>
+	<!-- mullion:// pairing links (also generated from tauri.conf.json's
+	     plugins.deep-link.desktop.schemes by the bundler; declared here too so
+	     the bundle carries it even if a bundler version stops doing that). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.s3ntin3l8.mullion-helper</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mullion</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
