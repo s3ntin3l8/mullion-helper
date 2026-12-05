@@ -29,7 +29,9 @@ pub const EVENT: &str = "agent-status";
 const DEFAULT_ADDR: ([u8; 4], u16) = ([127, 0, 0, 1], 3000);
 const TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_RESPONSE: usize = 16 * 1024;
-const PROBE_INTERVAL: Duration = Duration::from_secs(15);
+/// Each probe starts a Node process (`mullion-host status`), so idle
+/// probing is slow; pairing and updates nudge an immediate one.
+const PROBE_INTERVAL: Duration = Duration::from_secs(60);
 /// While Mullion updates itself, so the window follows its phases.
 const UPDATING_INTERVAL: Duration = Duration::from_secs(2);
 const SLEEP_STEP: Duration = Duration::from_millis(200);

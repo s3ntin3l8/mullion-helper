@@ -378,6 +378,16 @@ fn run_error(error: RunError) -> String {
     }
 }
 
+/// Caps a child-controlled string for display. (`mullion-host update` never
+/// sees a pairing code, so there is nothing to scrub here.)
+fn cap(text: &str) -> String {
+    if text.chars().count() > 500 {
+        text.chars().take(500).collect::<String>() + "…"
+    } else {
+        text.to_owned()
+    }
+}
+
 /// `update`'s exit codes (deploy/README.md) as a sentence for the window.
 fn update_failure(code: Option<i32>, error: Option<String>) -> String {
     let summary = match code {
@@ -388,7 +398,8 @@ fn update_failure(code: Option<i32>, error: Option<String>) -> String {
         _ => "Updating Mullion failed.",
     };
     match error.filter(|error| !error.trim().is_empty()) {
-        Some(error) => format!("{summary} ({})", error.trim()),
+        // Child-controlled: capped like every other such string.
+        Some(error) => format!("{summary} ({})", cap(error.trim())),
         None => summary.into(),
     }
 }
@@ -589,6 +600,8 @@ pub(crate) mod tests {
             "There's no Mullion update to install. (already on the latest release)"
         );
         assert_eq!(update_failure(None, None), "Updating Mullion failed.");
+        let long = update_failure(Some(14), Some("x".repeat(900)));
+        assert!(long.chars().count() < 560, "{}", long.len());
     }
 
     #[cfg(unix)]

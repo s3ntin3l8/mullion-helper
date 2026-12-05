@@ -70,10 +70,14 @@ pub fn run(
 
     if let Some(bytes) = stdin {
         if let Some(mut pipe) = child.stdin.take() {
-            // A child that exits before reading closes the pipe: that is its
-            // exit status's business, not a separate error.
-            let _ = pipe.write_all(bytes);
-            let _ = pipe.flush();
+            // On its own thread: a child that never reads must not hold the
+            // deadline loop. A child that exits before reading closes the
+            // pipe; that is its exit status's business, not an error here.
+            let bytes = bytes.to_vec();
+            thread::spawn(move || {
+                let _ = pipe.write_all(&bytes);
+                let _ = pipe.flush();
+            });
         }
     }
 
@@ -284,6 +288,19 @@ mod tests {
         .unwrap();
         assert_eq!(finished.code, Some(0));
         assert_eq!(lines, ["done"]);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_child_that_never_drains_stdin_still_meets_the_deadline() {
+        let started = Instant::now();
+        let result = run(
+            sh("sleep 600"),
+            Some(&[b'x'; 1024 * 1024]),
+            Duration::from_millis(400),
+            &mut |_| {},
+        );
+        assert_eq!(result, Err(RunError::TimedOut));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

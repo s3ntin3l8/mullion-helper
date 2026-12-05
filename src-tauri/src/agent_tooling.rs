@@ -196,7 +196,27 @@ struct PairRun {
     ignored_as_paired: bool,
     /// Set when the child couldn't run or was killed at the deadline.
     error: Option<RunError>,
+    /// The published installer predates JSON mode: it rejected `--json`
+    /// (sh) or `-Json` (PowerShell).
+    installer_too_old: bool,
 }
+
+/// The published installer is older than JSON mode: `deploy/install.sh`'s
+/// "Unknown flag: --json", or PowerShell's unknown-parameter error.
+fn says_installer_too_old(line: &str) -> bool {
+    (line.contains("Unknown flag:")
+        && (line.contains("--json") || line.contains("--pairing-code-stdin")))
+        || (line.contains("parameter name")
+            && (line.contains("'Json'") || line.contains("'PairingCodeFromStdin'")))
+}
+
+/// `mullion-host pair`'s human "==> paired host <id>" line, which
+/// `install.sh` passes through as an `install` log step: the code is spent.
+fn says_paired_host(detail: &str) -> bool {
+    detail.contains("paired host ")
+}
+
+pub const INSTALLER_TOO_OLD: &str = "The Mullion installer that is published right now is older than this Helper and can't be run by it yet. Install Mullion with the command shown in Mullion (Settings → Hosts → Add host), then open the link again.";
 
 /// `install.sh`'s line when an identity exists and the code goes unused.
 fn says_already_paired(detail: &str) -> bool {
@@ -232,6 +252,7 @@ fn run_pairing_child(
         spent: false,
         ignored_as_paired: false,
         error: None,
+        installer_too_old: false,
     };
     let stdin = format!("{}\n", code.expose());
     let finished = child_run::run(
@@ -248,8 +269,14 @@ fn run_pairing_child(
                 }
             }
             run.host_id |= line.host_id;
-            run.spent |=
-                line.host_id || (line.step.step == "pair" && line.step.status == StepStatus::Ok);
+            run.spent |= line.host_id
+                || (line.step.step == "pair" && line.step.status == StepStatus::Ok)
+                || line.step.detail.as_deref().is_some_and(says_paired_host);
+            run.installer_too_old |= line
+                .step
+                .detail
+                .as_deref()
+                .is_some_and(says_installer_too_old);
             run.ignored_as_paired |= line.step.detail.as_deref().is_some_and(says_already_paired);
             progress(line.step);
         },
@@ -262,6 +289,10 @@ fn run_pairing_child(
         }
     };
     run.code = finished.code;
+    run.installer_too_old |= finished
+        .stderr_tail
+        .iter()
+        .any(|line| says_installer_too_old(line));
     if run.last_failure.is_none() {
         run.last_failure = finished
             .stderr_tail
@@ -450,15 +481,18 @@ pub struct InstallerInvocation {
     pub env: Vec<(String, String)>,
 }
 
+/// `replace_existing`: re-pair a computer whose install already holds an
+/// identity (`MULLION_AGENT_PAIRING_FORCE=1` / `-PairingForce`).
 pub fn installer_invocation(
     kind: InstallerKind,
     script: &Path,
     install_root: &Path,
     origin: &str,
+    replace_existing: bool,
 ) -> InstallerInvocation {
     let script = script.display().to_string();
     let root = install_root.display().to_string();
-    match kind {
+    let mut invocation = match kind {
         InstallerKind::Sh => InstallerInvocation {
             program: "sh".into(),
             args: vec![
@@ -489,7 +523,16 @@ pub fn installer_invocation(
             ],
             env: Vec::new(),
         },
+    };
+    if replace_existing {
+        match kind {
+            InstallerKind::Sh => invocation
+                .env
+                .push(("MULLION_AGENT_PAIRING_FORCE".into(), "1".into())),
+            InstallerKind::PowerShell => invocation.args.push("-PairingForce".into()),
+        }
     }
+    invocation
 }
 
 impl InstallerInvocation {
@@ -607,6 +650,7 @@ impl InstallerTooling {
         &self,
         origin: &str,
         code: &PairingCode,
+        replace_existing: bool,
         deadline: Instant,
         progress: &mut dyn FnMut(ToolingStep),
     ) -> Result<Paired, ToolingError> {
@@ -641,7 +685,13 @@ impl InstallerTooling {
             status: StepStatus::Ok,
             detail: None,
         });
-        let invocation = installer_invocation(self.kind, &script, &self.install_root, origin);
+        let invocation = installer_invocation(
+            self.kind,
+            &script,
+            &self.install_root,
+            origin,
+            replace_existing,
+        );
         let run = run_pairing_child(invocation.command(), code, deadline, progress);
         let what = format!("Mullion's installer ({})", invocation.program);
         interrupted(&run, &what).unwrap_or_else(|| installer_outcome(run))
@@ -651,9 +701,15 @@ impl InstallerTooling {
 /// The installers' exit codes (deploy/README.md) as an outcome.
 fn installer_outcome(run: PairRun) -> Result<Paired, ToolingError> {
     let detail = run.last_failure.as_deref();
+    if run.code != Some(0) && run.installer_too_old {
+        return Err(ToolingError::NotAvailable {
+            reason: INSTALLER_TOO_OLD.into(),
+        });
+    }
     let message = match run.code {
         // An identity was already there: the code went unused. The second
-        // confirmation then goes through `mullion-host pair --force`.
+        // confirmation re-runs with --force (`mullion-host pair --force`
+        // once install.json exists, or the installer's own force flag).
         Some(0) if run.ignored_as_paired => return Err(ToolingError::AlreadyPaired),
         Some(0) => return Ok(Paired::default()),
         Some(2) => with_detail(
@@ -697,10 +753,16 @@ impl AgentTooling for InstallerTooling {
         &self,
         origin: &str,
         code: &PairingCode,
-        _replace_existing: bool,
+        replace_existing: bool,
         progress: &mut dyn FnMut(ToolingStep),
     ) -> Result<Paired, ToolingError> {
-        self.pair_until(origin, code, Instant::now() + PAIR_DEADLINE, progress)
+        self.pair_until(
+            origin,
+            code,
+            replace_existing,
+            Instant::now() + PAIR_DEADLINE,
+            progress,
+        )
     }
 }
 
@@ -747,6 +809,26 @@ pub fn select(
             "The Helper couldn't ask Mullion about this computer ({error}). Update or reinstall Mullion, then try again."
         )),
         Some(Ok(StatusReport::Known(_))) | None => Selection::HostCli(cli),
+    }
+}
+
+const UNVERIFIED: &str = "Mullion was installed, but the Helper couldn't check that this computer was added. Check the Hosts list in Mullion — don't use the code again.";
+const INSTALLED_NOT_ADDED: &str = "Mullion was installed, but this computer wasn't added to the server. Generate a new code in Mullion and open the link again.";
+
+/// After the installer exited 0: what the fresh install's `status` says.
+fn verify_installed(
+    paired: Paired,
+    status: Option<Result<StatusReport, String>>,
+) -> Result<Paired, ToolingError> {
+    match status {
+        Some(Ok(StatusReport::Known(status))) if status.paired => Ok(paired),
+        Some(Ok(StatusReport::Known(_))) => Err(ToolingError::Failed {
+            exit_code: Some(0),
+            message: INSTALLED_NOT_ADDED.into(),
+        }),
+        _ => Ok(Paired {
+            warning: Some(paired.warning.unwrap_or_else(|| UNVERIFIED.into())),
+        }),
     }
 }
 
@@ -844,7 +926,23 @@ impl AgentTooling for LocalTooling {
         let legacy = install.is_none() && self.locator.legacy_root().is_some();
         match select(install.as_ref(), legacy, report.as_ref(), mullion_running) {
             Selection::Blocked(reason) => Err(ToolingError::NotAvailable { reason }),
-            Selection::Installer => self.installer.pair_until(origin, code, deadline, progress),
+            Selection::Installer => {
+                let paired = self.installer.pair_until(
+                    origin,
+                    code,
+                    replace_existing,
+                    deadline,
+                    progress,
+                )?;
+                // The installer's exit 0 alone doesn't prove the pairing:
+                // ask the install it just wrote.
+                let status = self
+                    .locator
+                    .find()
+                    .and_then(|install| install.host_cli())
+                    .map(|cli| cli.status());
+                verify_installed(paired, status)
+            }
             Selection::HostCli(cli) => HostCliTooling::new(cli).pair_until(
                 origin,
                 code,
@@ -1067,6 +1165,7 @@ pub(crate) mod tests {
             Path::new("/tmp/d/mullion-install.sh"),
             Path::new("/Users/me/opt/mullion"),
             "https://m.example.com",
+            false,
         );
         assert_eq!(sh.program, "sh");
         assert_eq!(
@@ -1092,6 +1191,7 @@ pub(crate) mod tests {
             Path::new(r"C:\Temp\d\mullion-install.ps1"),
             Path::new(r"C:\Users\me\AppData\Local\Mullion"),
             "https://m.example.com",
+            false,
         );
         assert_eq!(ps.program, "powershell.exe");
         assert_eq!(
@@ -1133,6 +1233,7 @@ pub(crate) mod tests {
             spent: host_id,
             ignored_as_paired: false,
             error: None,
+            installer_too_old: false,
         }
     }
 
@@ -1158,6 +1259,83 @@ pub(crate) mod tests {
         ));
         run.error = None;
         assert_eq!(interrupted(&run, "x"), None);
+    }
+
+    #[test]
+    fn replacing_through_the_installer_forces_it() {
+        let sh = installer_invocation(
+            InstallerKind::Sh,
+            Path::new("/tmp/i.sh"),
+            Path::new("/r"),
+            "https://m.example.com",
+            true,
+        );
+        assert!(sh
+            .env
+            .contains(&("MULLION_AGENT_PAIRING_FORCE".into(), "1".into())));
+        let ps = installer_invocation(
+            InstallerKind::PowerShell,
+            Path::new("/tmp/i.ps1"),
+            Path::new("/r"),
+            "https://m.example.com",
+            true,
+        );
+        assert_eq!(ps.args.last().map(String::as_str), Some("-PairingForce"));
+    }
+
+    #[test]
+    fn an_installer_older_than_json_mode_is_named() {
+        assert!(says_installer_too_old("Unknown flag: --json"));
+        assert!(says_installer_too_old(
+            "A parameter cannot be found that matches parameter name 'Json'."
+        ));
+        assert!(!says_installer_too_old("Unknown flag: --frobnicate"));
+        let mut run = run_with(Some(1), false, Some("Unknown flag: --json"));
+        run.installer_too_old = true;
+        assert_eq!(
+            installer_outcome(run),
+            Err(ToolingError::NotAvailable {
+                reason: INSTALLER_TOO_OLD.into()
+            })
+        );
+    }
+
+    #[test]
+    fn an_installed_pairing_is_verified_by_status() {
+        let status = |paired| {
+            Some(Ok(StatusReport::Known(Box::new(HostStatus {
+                schema_version: 1,
+                installed: true,
+                paired,
+                ..Default::default()
+            }))))
+        };
+        assert_eq!(
+            verify_installed(Paired::default(), status(true)),
+            Ok(Paired::default())
+        );
+        assert!(matches!(
+            verify_installed(Paired::default(), status(false)),
+            Err(ToolingError::Failed { message, .. }) if message == INSTALLED_NOT_ADDED
+        ));
+        assert_eq!(
+            verify_installed(Paired::default(), None),
+            Ok(Paired {
+                warning: Some(UNVERIFIED.into())
+            })
+        );
+        assert_eq!(
+            verify_installed(Paired::default(), Some(Err("boom".into()))),
+            Ok(Paired {
+                warning: Some(UNVERIFIED.into())
+            })
+        );
+    }
+
+    #[test]
+    fn the_installer_passing_on_a_paired_host_line_spends_the_code() {
+        assert!(says_paired_host("==> paired host h1"));
+        assert!(!says_paired_host("==> Installing"));
     }
 
     #[test]

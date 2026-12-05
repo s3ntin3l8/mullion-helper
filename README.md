@@ -79,7 +79,7 @@ default install root — `%LOCALAPPDATA%\Mullion` on Windows, `~/opt/mullion` on
 macOS/Linux, which is also where the Helper's own installer run puts Mullion;
 and on macOS/Linux, `~/opt/mullion-agent`.
 
-**Status.** Every 15 seconds the Helper asks `mullion-host status --json` and
+**Status.** Every minute (and right after pairing or starting an update) the Helper asks `mullion-host status --json` and
 shows the result in the tray menu and the window: not installed, not added to
 a server yet, connected to / disconnected from `<server>`, running sessions and
 the version. The tray icon turns red while Mullion is disconnected and amber
