@@ -72,8 +72,9 @@ installed but inactive for rollback and later cleanup.
 
 ## 🛡️ Security
 
-- `cargo audit` (dependency vulnerability scanning) runs in CI and via `make
-  vulncheck` locally. No CodeQL — it has no Rust support.
+- `cargo audit` and `npm audit --audit-level=high` (dependency vulnerability
+  scanning) run in CI and via `make vulncheck` locally. No CodeQL — it has no
+  Rust support.
 - `detect-secrets` runs as a pre-commit hook against `.secrets.baseline`.
 
 ## License

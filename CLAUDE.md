@@ -8,7 +8,7 @@ workflow rules. This file has the fuller picture.
 Run `make help` for the full list. Key targets: `lint` (`cargo fmt --check` +
 `cargo clippy`), `test` (`cargo test --all-features`), `build` (npm build,
 then `cargo build --release`), `dev` (`cargo tauri dev`), `vulncheck` (`cargo
-audit`).
+audit` + `npm audit --audit-level=high`).
 
 ## Layout
 
