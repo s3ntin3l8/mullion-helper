@@ -60,10 +60,11 @@ console.log(`Release versions agree at ${expected}.`);
 // (e.g. @tauri-apps/api 2.13 while the tauri crate is still 2.12) passes CI and
 // first fails in the release job, after the release is already published.
 const TAURI_PAIRS = [["@tauri-apps/api", "tauri"]];
-for (const name of Object.keys(packageLock.packages ?? {})) {
-  // Top-level installs only (node_modules/@tauri-apps/plugin-x), not nested copies.
-  const plugin = name.match(/^node_modules\/@tauri-apps\/plugin-([^/]+)$/)?.[1];
-  if (plugin) TAURI_PAIRS.push([`@tauri-apps/plugin-${plugin}`, `tauri-plugin-${plugin}`]);
+// Only the app's own declared plugins: a hoisted transitive @tauri-apps/plugin-*
+// would otherwise be paired with a crate the app may never use.
+for (const name of Object.keys({ ...packageJson.dependencies, ...packageJson.devDependencies })) {
+  const plugin = name.match(/^@tauri-apps\/plugin-(.+)$/)?.[1];
+  if (plugin) TAURI_PAIRS.push([name, `tauri-plugin-${plugin}`]);
 }
 const majorMinor = (version) => version?.split(".").slice(0, 2).join(".");
 const tauriMismatches = [];
