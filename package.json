@@ -23,7 +23,7 @@
     "icons:tray": "node scripts/generate-tray-icon.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/api": "~2.12.5",
     "@tauri-apps/plugin-autostart": "^2.7.0",
     "@tauri-apps/plugin-updater": "~2.14.1",
     "react": "^19.3.1",
@@ -31,8 +31,8 @@
     "undici": "^8.14.0"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.0",
     "@eslint/js": "^10.0.1",
+    "@tauri-apps/cli": "^2.13.0",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.14",
