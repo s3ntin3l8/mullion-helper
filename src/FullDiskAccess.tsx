@@ -68,7 +68,8 @@ export function FullDiskAccess({ busy, run }: Props) {
   return <section className="panel full-disk-access" aria-label="Full Disk Access">
     <span className="eyebrow">macOS privacy</span>
     <h2>{line.label}</h2>
-    <p>Mullion's server runs as “Mullion Server”. To let its sessions reach all your files, open System Settings → Privacy &amp; Security → Full Disk Access, add <code>{path}</code> and turn it on.</p>
+    {/* In fallback the server runs node directly: the bundle isn't what to grant. */}
+    {line.can_refresh && <p>Mullion's server runs as “Mullion Server”. To let its sessions reach all your files, open System Settings → Privacy &amp; Security → Full Disk Access, add <code>{path}</code> and turn it on.</p>}
     {extra && <p className="hint">{extra}</p>}
     <div className="host-pairing-actions">
       <button type="button" className="secondary" onClick={() => void run(api.openFullDiskAccess)}>Open Full Disk Access settings</button>

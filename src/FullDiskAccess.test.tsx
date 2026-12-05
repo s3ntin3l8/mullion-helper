@@ -78,5 +78,8 @@ describe("FullDiskAccess", () => {
     render(<FullDiskAccess busy={false} run={run} />);
     expect(await screen.findByText(/Re-run the Mullion installer/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Refresh server wrapper" })).not.toBeInTheDocument();
+    // The server doesn't run the bundle, so granting it would do nothing.
+    expect(screen.queryByText(PATH)).not.toBeInTheDocument();
+    expect(screen.queryByText(/and turn it on/)).not.toBeInTheDocument();
   });
 });

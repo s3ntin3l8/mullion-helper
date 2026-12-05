@@ -449,10 +449,13 @@ pub enum Configured {
     UpdateMullion,
 }
 
-/// `wrapper refresh` runs `build` (up to 120 s in Mullion) and a restart.
-const WRAPPER_REFRESH_DEADLINE: Duration = Duration::from_secs(180);
-/// `agent configure` writes the `.env` and restarts the service.
-const CONFIGURE_DEADLINE: Duration = Duration::from_secs(60);
+/// `wrapper refresh` runs a check (5 s), `build` (up to 120 s) and a
+/// restart (up to 30 s) in Mullion, after Node's own startup; killing it
+/// early would report a failure for a refresh that went through.
+const WRAPPER_REFRESH_DEADLINE: Duration = Duration::from_secs(240);
+/// `agent configure` writes the `.env`, then restarts the service (up to
+/// 30 s in Mullion): a deadline cut short would call a saved change failed.
+const CONFIGURE_DEADLINE: Duration = Duration::from_secs(90);
 
 /// A finished `--json` command: its exit code and its last JSON object.
 struct JsonRun {
@@ -499,7 +502,7 @@ fn with_detail(summary: &str, error: Option<String>) -> String {
 /// `wrapper refresh`'s exit codes (deploy/README.md) as an outcome.
 fn wrapper_refresh_outcome(run: &JsonRun) -> Result<WrapperRefreshed, String> {
     if run.unknown_schema() {
-        return Err(UNKNOWN_SCHEMA.into());
+        return Err(UPDATE_MULLION.into());
     }
     let refreshed = || WrapperRefreshed {
         path: run.str("path"),
@@ -541,7 +544,7 @@ fn wrapper_refresh_outcome(run: &JsonRun) -> Result<WrapperRefreshed, String> {
 /// where a usage error can only mean a Mullion without the command.
 fn configure_outcome(run: &JsonRun, probing: bool) -> Result<Configured, String> {
     if run.unknown_schema() {
-        return Err(UNKNOWN_SCHEMA.into());
+        return Err(UPDATE_MULLION.into());
     }
     let effective = || {
         run.last
@@ -588,9 +591,9 @@ fn configure_outcome(run: &JsonRun, probing: bool) -> Result<Configured, String>
     }
 }
 
+/// Also the answer to a `schemaVersion` this tray doesn't know, as for
+/// `status` (Mullion's schemaVersion policy).
 const UPDATE_MULLION: &str = "Update Mullion to use this.";
-const UNKNOWN_SCHEMA: &str =
-    "This Mullion answered in a newer format; update the Mullion tray to use this.";
 
 /// `mullion-host`, as `install.json`'s `hostCli` names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1089,7 +1092,7 @@ pub(crate) mod tests {
         assert_eq!(fail(1), "Refreshing the server wrapper failed. (why)");
         assert_eq!(
             wrapper_refresh_outcome(&json_run(0, Some(r#"{"schemaVersion":2}"#))),
-            Err(UNKNOWN_SCHEMA.into())
+            Err(UPDATE_MULLION.into())
         );
     }
 
