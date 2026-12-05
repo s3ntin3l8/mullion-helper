@@ -32,7 +32,7 @@ const { mockApi } = vi.hoisted(() => {
       installUpdate: vi.fn(async (): Promise<void> => undefined),
       diagnosticsPath: vi.fn(async (): Promise<string | null> => null),
       version: vi.fn(async (): Promise<string | null> => "0.1.10"),
-      appName: vi.fn(async (): Promise<string> => "Mullion Helper"),
+      appName: vi.fn(async (): Promise<string> => "Mullion"),
       hostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
       agentStatus: vi.fn(async (): Promise<AgentStatus> => ({ state: "not_detected", label: "Mullion on this computer: not detected" })),
       submitHostPairingLink: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
@@ -62,7 +62,7 @@ afterEach(() => {
 const connectedStatus: BridgeStatus = { state: "connected", base_url: "https://mullion.example", bridge_id: "bridge-123", detail: null, retry_in_ms: null, updated_at: new Date().toISOString(), agent_identities: null, consecutive_connect_failures: 0 };
 const unpairedStatus: BridgeStatus = { state: "unpaired", base_url: null, bridge_id: null, detail: null, retry_in_ms: null, updated_at: new Date().toISOString(), agent_identities: null, consecutive_connect_failures: 0 };
 
-describe("Mullion Helper window", () => {
+describe("Mullion window", () => {
   it("shows the pairing workflow when no bridge is paired", async () => {
     const { container } = render(<App />);
     expect(await screen.findByText("Connect this computer")).toBeVisible();
@@ -94,7 +94,7 @@ describe("Mullion Helper window", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     await user.click(screen.getByRole("button", { name: "Copy details" }));
-    expect(writeText).toHaveBeenCalledWith("Mullion Helper 0.1.10\n----- Native stack trace -----\n1: node::Start(int, char**)\n2: start");
+    expect(writeText).toHaveBeenCalledWith("Mullion 0.1.10\n----- Native stack trace -----\n1: node::Start(int, char**)\n2: start");
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
   });
 
@@ -243,14 +243,14 @@ describe("Mullion Helper window", () => {
   it("shows cached update availability on reopening without initiating a check", async () => {
     mockApi.updateStatus.mockResolvedValueOnce({ available: true, version: "9.0.0", notes: null });
     render(<App />);
-    expect(await screen.findByText("Mullion Helper 9.0.0 is available")).toBeVisible();
+    expect(await screen.findByText("Mullion tray 9.0.0 is available")).toBeVisible();
     expect(mockApi.checkForUpdates).not.toHaveBeenCalled();
   });
 
   it("lists release notes in a collapsed What's new section of the update banner", async () => {
     mockApi.updateStatus.mockResolvedValueOnce({ available: true, version: "9.0.0", notes: "### Bug Fixes\n\n* fix a thing ([#1](https://x/1))" });
     render(<App />);
-    await screen.findByText("Mullion Helper 9.0.0 is available");
+    await screen.findByText("Mullion tray 9.0.0 is available");
     expect(screen.getByText("What's new").closest("details")).not.toHaveAttribute("open");
     expect(screen.getByRole("heading", { name: "Bug Fixes" })).toBeInTheDocument();
     expect(screen.getByText("fix a thing")).toBeInTheDocument();
@@ -259,7 +259,7 @@ describe("Mullion Helper window", () => {
   it("omits What's new when the update has no notes", async () => {
     mockApi.updateStatus.mockResolvedValueOnce({ available: true, version: "9.0.0", notes: "  " });
     render(<App />);
-    await screen.findByText("Mullion Helper 9.0.0 is available");
+    await screen.findByText("Mullion tray 9.0.0 is available");
     expect(screen.queryByText("What's new")).not.toBeInTheDocument();
   });
 
@@ -316,7 +316,7 @@ describe("Mullion Helper window", () => {
     expect(mockApi.saveSettings).toHaveBeenCalledOnce();
     mockApi.endUiOperation.mockClear();
     await user.click(screen.getByRole("button", { name: "Check for updates" }));
-    expect(await screen.findByText("Mullion Helper is up to date.")).toBeVisible();
+    expect(await screen.findByText("The Mullion tray is up to date.")).toBeVisible();
     await waitFor(() => expect(mockApi.endUiOperation).toHaveBeenCalledWith(1, true));
   });
 
@@ -325,7 +325,7 @@ describe("Mullion Helper window", () => {
     mockApi.installUpdate.mockRejectedValueOnce("Download failed");
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("Mullion Helper 9.0.0 is available");
+    await screen.findByText("Mullion tray 9.0.0 is available");
     await user.click(screen.getByRole("button", { name: "Install update" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Download failed");
     await waitFor(() => expect(mockApi.endUiOperation).toHaveBeenCalledWith(1, false));
@@ -345,7 +345,7 @@ describe("Mullion Helper window", () => {
     expect(mockApi.confirmHostPairing).toHaveBeenCalledExactlyOnceWith(3, false);
   });
 
-  it("shows Mullion's update next to the Helper's in one Updates section", async () => {
+  it("shows Mullion's update next to the tray's in one Updates section", async () => {
     mockApi.updateStatus.mockResolvedValueOnce({ available: true, version: "9.0.0", notes: null });
     const agent: AgentStatus = { state: "connected", primary: "https://m.example.com", sessions: 1, label: "Mullion on this computer: connected", version: "1.2.3", has_dashboard: true, update_target: "1.3.0", can_update: true };
     // HostPairing and Updates each ask once.
@@ -354,7 +354,7 @@ describe("Mullion Helper window", () => {
     render(<App />);
     const section = await screen.findByRole("region", { name: "Updates" });
     expect(await within(section).findByText("Mullion 1.3.0 is available")).toBeVisible();
-    expect(within(section).getByText("Mullion Helper 9.0.0 is available")).toBeVisible();
+    expect(within(section).getByText("Mullion tray 9.0.0 is available")).toBeVisible();
     expect(within(section).getByText("This computer runs Mullion 1.2.3.")).toBeVisible();
     await user.click(within(section).getByRole("button", { name: "Update Mullion" }));
     await waitFor(() => expect(mockApi.updateMullion).toHaveBeenCalledTimes(1));

@@ -1,5 +1,6 @@
 mod agent_status;
 mod agent_tooling;
+mod autostart_rename;
 mod child_run;
 mod headless_process;
 mod host_pairing;
@@ -169,7 +170,7 @@ async fn update_mullion(app: tauri::AppHandle) -> Result<UpdateStarted, String> 
 async fn start_mullion_update(app: tauri::AppHandle) -> Result<UpdateStarted, String> {
     let locator = app
         .try_state::<Locator>()
-        .ok_or("Mullion Helper is still starting.")?
+        .ok_or("Mullion is still starting.")?
         .inner()
         .clone();
     let result = run_blocking(move || {
@@ -177,8 +178,8 @@ async fn start_mullion_update(app: tauri::AppHandle) -> Result<UpdateStarted, St
             .find()
             .and_then(|install| install.host_cli())
             .ok_or(
-            "This Mullion can't be updated from the Helper. Update it from Mullion's dashboard.",
-        )?;
+                "This Mullion can't be updated from the tray. Update it from Mullion's dashboard.",
+            )?;
         cli.update()
     })
     .await;
@@ -200,8 +201,8 @@ struct UpdateMenu {
 
 fn helper_update_menu(status: &UpdateResult) -> (String, bool) {
     match (&status.available, &status.version) {
-        (true, Some(version)) => (format!("Install Mullion Helper {version}…"), true),
-        _ => ("Mullion Helper: no update available".into(), false),
+        (true, Some(version)) => (format!("Install Mullion tray {version}…"), true),
+        _ => ("Mullion tray: no update available".into(), false),
     }
 }
 
@@ -251,8 +252,9 @@ fn diagnostics_path(app: tauri::AppHandle) -> Result<String, String> {
         // `package_info().name` — which is `productName` from
         // tauri.conf.json when set (confirmed against tauri-codegen's
         // context.rs), not Cargo.toml's package name. This app sets
-        // productName to "Mullion Helper", so the real file is
-        // "Mullion Helper.log". A previous version of this command
+        // productName to "Mullion" (releases before the rename used
+        // "Mullion Helper" and wrote "Mullion Helper.log"), so the real
+        // file is "Mullion.log". A previous version of this command
         // hardcoded "mullion-helper.log" (the Cargo package name) on the
         // opposite, incorrect assumption — read the same value the plugin
         // actually used instead of a second literal that can drift again.
@@ -260,7 +262,7 @@ fn diagnostics_path(app: tauri::AppHandle) -> Result<String, String> {
             // .with_extension, not format!("{}.log", ..): matches the
             // plugin's own `dir.join(&file_name).with_extension("log")`
             // exactly, including its "replace, don't append, past the last
-            // dot" behavior — identical for "Mullion Helper" today, but
+            // dot" behavior — identical for "Mullion" today, but
             // would silently diverge from what the plugin actually wrote
             // if productName ever contained a dot.
             dir.join(&app.package_info().name)
@@ -543,6 +545,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
+            // Before the settings window can read "Launch at login": it
+            // only sees the entry under the current product name.
+            autostart_rename::migrate_legacy_entry(app.handle());
+
             let data_dir = app.path().app_data_dir()?;
             let observation = SharedObservation::default();
             let locator = Locator::for_data_dir(&data_dir);
@@ -620,7 +626,7 @@ pub fn run() {
             let separator = PredefinedMenuItem::separator(app)?;
             let second_separator = PredefinedMenuItem::separator(app)?;
             let open_item =
-                MenuItem::with_id(app, "open", "Open Mullion Helper", true, None::<&str>)?;
+                MenuItem::with_id(app, "open", "Open Mullion tray", true, None::<&str>)?;
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "Pause / Resume Bridge", true, None::<&str>)?;
             let open_logs_item =
@@ -665,7 +671,7 @@ pub fn run() {
                 .icon_as_template(tray_status.initial_is_template())
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .tooltip("Mullion Helper — Ready to pair")
+                .tooltip("Mullion — Ready to pair")
                 .on_tray_icon_event(|tray, event| {
                     if matches!(
                         event,
@@ -768,7 +774,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Mullion Helper");
+        .expect("error while building Mullion");
 
     builder.run(|app, event| {
         match event {
@@ -845,6 +851,67 @@ mod installer_tests {
             ]
         );
     }
+
+    fn hook_lines() -> Vec<&'static str> {
+        include_str!("../nsis/installer-hooks.nsh")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with(';'))
+            .collect()
+    }
+
+    /// productName "Mullion" would default the per-user install dir to
+    /// %LOCALAPPDATA%\Mullion — the Mullion server's Windows install root and
+    /// the retired legacy helper's directory. The hook keeps the tray in the
+    /// "Mullion Helper" directory, which is also an in-place upgrade.
+    #[test]
+    fn nsis_keeps_the_install_dir_out_of_the_servers_directory() {
+        let lines = hook_lines();
+        let hook = lines.join("\n");
+        assert!(hook.contains(r#"!define MULLION_LEGACY_PRODUCTNAME "Mullion Helper""#));
+        assert!(hook.contains(r#"${If} $INSTDIR == "$LOCALAPPDATA\${PRODUCTNAME}""#));
+        assert!(hook.contains(
+            r#"ReadRegStr $MullionLegacyDir HKCU "Software\${MANUFACTURER}\${MULLION_LEGACY_PRODUCTNAME}" """#
+        ));
+        assert!(hook
+            .contains(r#"StrCpy $MullionLegacyDir "$LOCALAPPDATA\${MULLION_LEGACY_PRODUCTNAME}""#));
+        assert!(hook.contains("StrCpy $INSTDIR $MullionLegacyDir\nSetOutPath $INSTDIR"));
+        // Never a recursive delete: the directory may belong to the server.
+        assert!(lines
+            .iter()
+            .filter(|line| line.to_ascii_lowercase().starts_with("rmdir"))
+            .all(|line| !line.to_ascii_lowercase().contains("/r")));
+    }
+
+    #[test]
+    fn nsis_retires_the_legacy_product_registrations() {
+        let hook = hook_lines().join("\n");
+        for expected in [
+            r#"DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${MULLION_LEGACY_PRODUCTNAME}""#,
+            r#"DeleteRegKey HKCU "Software\${MANUFACTURER}\${MULLION_LEGACY_PRODUCTNAME}""#,
+            r#"!insertmacro MULLION_RENAME_LEGACY_SHORTCUT "$SMPROGRAMS""#,
+            r#"!insertmacro MULLION_RENAME_LEGACY_SHORTCUT "$DESKTOP""#,
+            r#"ExecWait '"$MullionLegacyDir\uninstall.exe" /S /UPDATE _?=$MullionLegacyDir'"#,
+            r#"DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${MULLION_LEGACY_PRODUCTNAME}""#,
+        ] {
+            assert!(hook.contains(expected), "missing: {expected}");
+        }
+        // The legacy uninstaller runs only for a separate old install.
+        assert!(hook.contains("${AndIf} $MullionLegacyDir != $INSTDIR"));
+        // Only defined by some bundler versions; NSIS isn't built on PRs.
+        assert!(!hook.contains("${WINDOWSUNINSTKEY}"));
+    }
+
+    /// Other repos and the release notes link these names; tauri-action's
+    /// versioned names follow productName, the stable copies must not.
+    #[test]
+    fn stable_release_asset_names_are_unchanged() {
+        let workflow = include_str!("../../.github/workflows/release-please.yml");
+        assert!(workflow.contains("stable_name: mullion-helper-arm64.dmg"));
+        assert!(workflow.contains("stable_name: mullion-helper-setup-x64.exe"));
+        assert!(workflow.contains("installer_suffix: .dmg"));
+        assert!(workflow.contains("installer_suffix: _x64-setup.exe"));
+    }
 }
 
 #[cfg(test)]
@@ -861,6 +928,31 @@ mod config_tests {
         let plist = include_str!("../Info.plist");
         assert!(plist.contains("<key>CFBundleURLSchemes</key>"));
         assert!(plist.contains("<string>mullion</string>"));
+    }
+
+    /// Only the product name changed in the rename. The identifier decides
+    /// app_data_dir (settings, bridge credential), the updater's continuity
+    /// and the mullion:// registration, so it must never follow the name.
+    #[test]
+    fn the_product_is_named_mullion_under_the_original_identifier() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["productName"], "Mullion");
+        assert_eq!(config["identifier"], "com.s3ntin3l8.mullion-helper");
+        assert_eq!(
+            config.pointer("/app/windows/0/title"),
+            Some(&"Mullion".into())
+        );
+        // The main binary stays mullion-helper(.exe): the NSIS install path,
+        // the mullion:// command and migration.rs all depend on it.
+        assert!(config.get("mainBinaryName").is_none());
+        assert!(include_str!("../Cargo.toml").contains("name = \"mullion-helper\""));
+        assert!(
+            include_str!("../Info.plist").contains("<string>com.s3ntin3l8.mullion-helper</string>")
+        );
+        assert_eq!(
+            super::autostart_rename::LEGACY_PRODUCT_NAME,
+            "Mullion Helper"
+        );
     }
 
     /// No capability may reach beyond the local `main` window, and none may
@@ -897,7 +989,7 @@ mod tests {
     fn the_updates_menu_names_both_pipelines() {
         assert_eq!(
             helper_update_menu(&UpdateResult::default()),
-            ("Mullion Helper: no update available".into(), false)
+            ("Mullion tray: no update available".into(), false)
         );
         assert_eq!(
             helper_update_menu(&UpdateResult {
@@ -905,7 +997,7 @@ mod tests {
                 version: Some("0.2.0".into()),
                 notes: None
             }),
-            ("Install Mullion Helper 0.2.0…".into(), true)
+            ("Install Mullion tray 0.2.0…".into(), true)
         );
         let mut report = AgentReport::bare(agent_status::AgentStatus::NotInstalled);
         assert_eq!(

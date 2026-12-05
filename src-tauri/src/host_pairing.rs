@@ -37,7 +37,7 @@ pub const PROGRESS_EVENT: &str = "host-pairing-progress";
 const MALFORMED_LINK: &str = "That isn't a valid Mullion pairing link. Copy the link again from Mullion (Settings → Hosts → Add host).";
 const MALFORMED_PARTS: &str = "Check the server URL and the code, then try again. The code is the 64-character value shown in Mullion.";
 const BUSY: &str =
-    "Mullion Helper is already adding this computer to Mullion. Finish or cancel the current pairing first.";
+    "This computer is already being added to Mullion. Finish or cancel the current pairing first.";
 const REDEEMING: &str = "Wait for the current step to finish first.";
 const NOTHING_TO_CONFIRM: &str = "There's nothing waiting to be confirmed.";
 const CHANGED: &str = "The request changed. Review it again.";

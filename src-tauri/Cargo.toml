@@ -15,6 +15,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
+# Same version the autostart plugin uses; only to find the entry the app
+# created before its "Mullion Helper" -> "Mullion" rename.
+auto-launch = "0.6"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-log = "2"

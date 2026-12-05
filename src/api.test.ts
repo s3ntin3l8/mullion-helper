@@ -69,15 +69,15 @@ describe("api.listAgentSockets", () => {
 describe("api.appName", () => {
   it("resolves to the fallback name outside a Tauri window, without calling getName", async () => {
     const { api } = await import("./api");
-    await expect(api.appName()).resolves.toBe("Mullion Helper");
+    await expect(api.appName()).resolves.toBe("Mullion");
     expect(getNameMock).not.toHaveBeenCalled();
   });
 
   it("calls getName when running inside Tauri", async () => {
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
-    getNameMock.mockResolvedValue("Mullion Helper");
+    getNameMock.mockResolvedValue("Mullion");
     const { api } = await import("./api");
-    await expect(api.appName()).resolves.toBe("Mullion Helper");
+    await expect(api.appName()).resolves.toBe("Mullion");
     expect(getNameMock).toHaveBeenCalledTimes(1);
   });
 });
