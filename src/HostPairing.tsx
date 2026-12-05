@@ -62,11 +62,12 @@ export function HostPairing({ busy, run }: Props) {
 
   async function submit() {
     const [pastedLink, pastedUrl, pastedCode] = [link.trim(), serverUrl, code];
-    // Cleared whatever happens: the code shouldn't linger in the form.
-    setLink(""); setServerUrl(""); setCode("");
     setFormError(null); setSubmitting(true);
     try {
       await apply(() => pastedLink ? api.submitHostPairingLink(pastedLink) : api.submitHostPairingParts(pastedUrl, pastedCode));
+      // Cleared once Rust holds the request, so the code doesn't linger in the
+      // form. Kept on a refusal so a typo doesn't cost the copied code.
+      setLink(""); setServerUrl(""); setCode("");
     } catch (error) {
       setFormError(String(error));
     } finally {
@@ -93,7 +94,7 @@ export function HostPairing({ busy, run }: Props) {
       <h2>Add this computer to the Mullion server at <strong>{view.server_origin}</strong>?</h2>
       <p>Only continue if you just generated this code in Mullion.</p>
       {view.insecure_transport && <p className="agent-warning">This server uses plain http://, so the request isn't encrypted on the way. Only continue on a network you trust.</p>}
-      {view.blocked && <p className="agent-warning">{BLOCKED_COPY}</p>}
+      {view.blocked && <p className="agent-warning">{BLOCKED_COPY}<br /><small>{view.blocked}</small></p>}
       {view.error && <p className="agent-warning" role="alert">{view.error}</p>}
       <p className="hint">This request expires at {expiryTime(view.expires_at)}.</p>
       <div className="host-pairing-actions">

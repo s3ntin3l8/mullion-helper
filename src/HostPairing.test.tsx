@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BLOCKED_COPY, EXPIRED_COPY, HostPairing } from "./HostPairing";
@@ -68,8 +68,9 @@ describe("HostPairing", () => {
   });
 
   it("explains the blocked state and still offers Confirm", async () => {
-    renderWith(pending({ blocked: "not available" }));
-    expect(await screen.findByText(BLOCKED_COPY)).toBeVisible();
+    renderWith(pending({ blocked: "This version can't do it yet." }));
+    expect(await screen.findByText(BLOCKED_COPY, { exact: false })).toBeVisible();
+    expect(screen.getByText("This version can't do it yet.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
   });
 
@@ -101,9 +102,10 @@ describe("HostPairing", () => {
     expect(container.innerHTML).not.toContain(CODE);
   });
 
-  it("submits the server URL and code, clearing both even when refused", async () => {
+  it("keeps the fields after a refusal, then clears them once accepted", async () => {
     const user = userEvent.setup();
     mockApi.submitHostPairingParts.mockRejectedValueOnce("Check the server URL and the code, then try again.");
+    mockApi.submitHostPairingParts.mockResolvedValueOnce(pending());
     const { container } = render(<HostPairing busy={false} run={run} />);
     await user.click(await screen.findByText("Paste a pairing link"));
     await user.type(screen.getByLabelText("Server URL"), "https://m.example.com");
@@ -113,8 +115,12 @@ describe("HostPairing", () => {
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(mockApi.submitHostPairingParts).toHaveBeenCalledWith("https://m.example.com", CODE);
     expect(await screen.findByRole("alert")).toHaveTextContent("Check the server URL and the code");
-    await waitFor(() => expect(screen.getByLabelText("Code")).toHaveValue(""));
-    expect(screen.getByLabelText("Server URL")).toHaveValue("");
+    expect(screen.getByLabelText("Server URL")).toHaveValue("https://m.example.com");
+    expect(screen.getByLabelText("Code")).toHaveValue(CODE);
+    expect(container.textContent).not.toContain(CODE);
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading")).toHaveTextContent("https://m.example.com");
     expect(container.innerHTML).not.toContain(CODE);
   });
 });

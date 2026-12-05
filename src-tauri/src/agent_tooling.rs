@@ -58,6 +58,11 @@ pub enum ToolingError {
     },
 }
 
+/// The longest [`AgentTooling::pair`] may run before giving up.
+// Referenced by the real tooling (#128); documentation-only until then.
+#[allow(dead_code)]
+pub const PAIR_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 pub trait AgentTooling: Send + Sync {
     fn status(&self) -> ToolingAvailability;
 
@@ -66,6 +71,11 @@ pub trait AgentTooling: Send + Sync {
     /// Implementations may hand the code to a child process **only on its
     /// stdin** — never in argv (visible to every local user via the process
     /// list), an environment variable, a temp file or a log line.
+    ///
+    /// Must return within [`PAIR_DEADLINE`] (killing any child it started):
+    /// while this runs, the request sits in `Redeeming`, where cancel, a new
+    /// link and expiry all wait for it. Enforcement lands with the real
+    /// tooling (#128).
     fn pair(
         &self,
         origin: &str,
