@@ -625,7 +625,8 @@ pub fn run() {
             )?;
             let separator = PredefinedMenuItem::separator(app)?;
             let second_separator = PredefinedMenuItem::separator(app)?;
-            let open_item = MenuItem::with_id(app, "open", "Open Mullion", true, None::<&str>)?;
+            let open_item =
+                MenuItem::with_id(app, "open", "Open Mullion tray", true, None::<&str>)?;
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "Pause / Resume Bridge", true, None::<&str>)?;
             let open_logs_item =
@@ -886,7 +887,7 @@ mod installer_tests {
     fn nsis_retires_the_legacy_product_registrations() {
         let hook = hook_lines().join("\n");
         for expected in [
-            r#"DeleteRegKey HKCU "${WINDOWSUNINSTKEY}\${MULLION_LEGACY_PRODUCTNAME}""#,
+            r#"DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${MULLION_LEGACY_PRODUCTNAME}""#,
             r#"DeleteRegKey HKCU "Software\${MANUFACTURER}\${MULLION_LEGACY_PRODUCTNAME}""#,
             r#"!insertmacro MULLION_RENAME_LEGACY_SHORTCUT "$SMPROGRAMS""#,
             r#"!insertmacro MULLION_RENAME_LEGACY_SHORTCUT "$DESKTOP""#,
@@ -897,6 +898,8 @@ mod installer_tests {
         }
         // The legacy uninstaller runs only for a separate old install.
         assert!(hook.contains("${AndIf} $MullionLegacyDir != $INSTDIR"));
+        // Only defined by some bundler versions; NSIS isn't built on PRs.
+        assert!(!hook.contains("${WINDOWSUNINSTKEY}"));
     }
 
     /// Other repos and the release notes link these names; tauri-action's

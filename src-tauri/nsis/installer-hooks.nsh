@@ -1,7 +1,10 @@
 ; Tauri NSIS installer hooks. Included near the top of Tauri's installer.nsi
 ; template, so macro bodies may only use the template's defines/variables
-; (PRODUCTNAME, MANUFACTURER, WINDOWSUNINSTKEY, $INSTDIR, $UpdateMode, ...)
-; at insertion time, which is how they are used below.
+; (PRODUCTNAME, MANUFACTURER, $INSTDIR, $UpdateMode, ...) at insertion time,
+; which is how they are used below. Template symbols that only some bundler
+; versions define (e.g. WINDOWSUNINSTKEY, added in tauri-bundler 2.13) are
+; deliberately not used: NSIS only compiles at release time, where nothing
+; would catch a missing one.
 
 ; Every release before the product rename shipped as "Mullion Helper". Its
 ; per-product registry keys and shortcuts are named after that; the install
@@ -23,7 +26,9 @@ Var MullionLegacyDir
   ; the main binary path, and with it the mullion:// command, autostart entry
   ; and pins, is unchanged. Only the template default is redirected: a
   ; directory the user picked, or one restored from a previous "Mullion"
-  ; install, is kept.
+  ; install, is kept. (A user who explicitly picks $LOCALAPPDATA\Mullion on
+  ; the directory page is redirected too: it is indistinguishable from the
+  ; default, and the server's directory is the wrong place either way.)
   ${If} $INSTDIR == "$LOCALAPPDATA\${PRODUCTNAME}"
     StrCpy $MullionDefaultDir $INSTDIR
     ReadRegStr $MullionLegacyDir HKCU "Software\${MANUFACTURER}\${MULLION_LEGACY_PRODUCTNAME}" ""
@@ -61,7 +66,7 @@ Var MullionLegacyDir
 
   ; Same directory (the normal upgrade): the old Add/Remove Programs entry
   ; and install-location key now describe this install under a stale name.
-  DeleteRegKey HKCU "${WINDOWSUNINSTKEY}\${MULLION_LEGACY_PRODUCTNAME}"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${MULLION_LEGACY_PRODUCTNAME}"
   DeleteRegKey HKCU "Software\${MANUFACTURER}\${MULLION_LEGACY_PRODUCTNAME}"
 
   ; Shortcuts are named after the product. An update (/UPDATE) never creates
