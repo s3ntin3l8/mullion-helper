@@ -68,6 +68,10 @@ jobs:
           release_id="$(jq -r .databaseId <<< "$release_meta")"
           # publish-download-links prepends a Download block to the body; it
           # must not leak into latest.json `notes` when this run is replayed.
+          # Replay-safe: Actions runs this workflow file from the dispatch ref
+          # and this job checks out that same commit, so any ref that has this
+          # line also has the script (they landed together). Only
+          # build-installers checks out the (possibly older) release tag.
           release_body="$(jq -r '.body // ""' <<< "$release_meta" | node scripts/release-download-block.mjs strip)"
           # tauri-action turns a non-numeric releaseId into NaN and silently
           # skips every upload (exit 0), so fail here instead.

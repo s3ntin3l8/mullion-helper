@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  addDownloadBlock, BLOCK_END, BLOCK_START, DOWNLOAD_BLOCK, STABLE_ASSETS, stripDownloadBlock,
+  addDownloadBlock, BLOCK_END, BLOCK_START, downloadBlock, STABLE_ASSETS, stripDownloadBlock,
 } from "./release-download-block.mjs";
 
 const NOTES = "## [0.1.17](https://x/compare/a...b) (2026-12-01)\n\n### Bug Fixes\n\n* fix a thing ([#1](https://x/1))\n";
@@ -42,15 +42,24 @@ describe("release download block", () => {
   });
 
   it("only treats a block at the very top as its own", () => {
-    const quoted = `Intro\n\n${DOWNLOAD_BLOCK}\n`;
+    const quoted = `Intro\n\n${downloadBlock()}\n`;
     expect(stripDownloadBlock(quoted)).toBe(quoted);
   });
 
   it("works as a stdin/stdout filter", () => {
-    const run = (mode, input) => execFileSync("node", ["scripts/release-download-block.mjs", mode], { input, encoding: "utf8" });
+    const run = (mode, input) => execFileSync("node", ["scripts/release-download-block.mjs", mode], {
+      input, encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "s3ntin3l8/mullion-helper" },
+    });
     const added = run("add", NOTES);
     expect(added).toBe(addDownloadBlock(NOTES));
     expect(run("strip", added)).toBe(NOTES);
+  });
+
+  it("links a fork's own releases when given its repository", () => {
+    const body = addDownloadBlock(NOTES, "someone/fork");
+    expect(body).toContain("https://github.com/someone/fork/releases/latest/download/mullion-helper-arm64.dmg");
+    expect(body).not.toContain("s3ntin3l8");
+    expect(stripDownloadBlock(body)).toBe(NOTES);
   });
 
   // The stable names are linked from the Mullion dashboard and release notes;

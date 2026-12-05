@@ -1,6 +1,7 @@
 // Maintains the "Download" block at the top of a GitHub Release body.
 //
 //   node scripts/release-download-block.mjs add   < body > body-with-block
+//     (links point at $GITHUB_REPOSITORY, defaulting to s3ntin3l8/mullion-helper)
 //   node scripts/release-download-block.mjs strip < body > body-without-block
 //
 // `add` replaces an existing block or prepends a new one, so re-running a
@@ -11,7 +12,8 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const REPO_URL = "https://github.com/s3ntin3l8/mullion-helper";
+// The workflow passes $GITHUB_REPOSITORY so a fork links to its own releases.
+export const DEFAULT_REPO = "s3ntin3l8/mullion-helper";
 
 // These asset names are a contract: the Mullion dashboard and the Mullion
 // release notes link to them. Do not rename them.
@@ -23,18 +25,20 @@ export const STABLE_ASSETS = Object.freeze({
 export const BLOCK_START = "<!-- mullion-helper:download:start -->";
 export const BLOCK_END = "<!-- mullion-helper:download:end -->";
 
-const latest = (name) => `${REPO_URL}/releases/latest/download/${name}`;
-
-export const DOWNLOAD_BLOCK = [
-  BLOCK_START,
-  "## Download",
-  "",
-  `- **Windows (x64):** [${STABLE_ASSETS.windows}](${latest(STABLE_ASSETS.windows)})`,
-  `- **macOS (Apple Silicon):** [${STABLE_ASSETS.macos}](${latest(STABLE_ASSETS.macos)})`,
-  "",
-  "The macOS build is ad-hoc signed and the Windows build is unsigned, so Gatekeeper and SmartScreen warn on first launch until [#6](" + REPO_URL + "/issues/6) lands.",
-  BLOCK_END,
-].join("\n");
+export function downloadBlock(repo = DEFAULT_REPO) {
+  const url = `https://github.com/${repo}`;
+  const latest = (name) => `${url}/releases/latest/download/${name}`;
+  return [
+    BLOCK_START,
+    "## Download",
+    "",
+    `- **Windows (x64):** [${STABLE_ASSETS.windows}](${latest(STABLE_ASSETS.windows)})`,
+    `- **macOS (Apple Silicon):** [${STABLE_ASSETS.macos}](${latest(STABLE_ASSETS.macos)})`,
+    "",
+    `The macOS build is ad-hoc signed and the Windows build is unsigned, so Gatekeeper and SmartScreen warn on first launch until [#6](${url}/issues/6) lands.`,
+    BLOCK_END,
+  ].join("\n");
+}
 
 // The block plus the blank line that separates it from the original body.
 const BLOCK_RE = new RegExp(`^${escape(BLOCK_START)}[\\s\\S]*?${escape(BLOCK_END)}(?:\\r?\\n){0,2}`);
@@ -47,13 +51,15 @@ export function stripDownloadBlock(body) {
   return body.replace(BLOCK_RE, "");
 }
 
-export function addDownloadBlock(body) {
+export function addDownloadBlock(body, repo = DEFAULT_REPO) {
+  const block = downloadBlock(repo);
   const rest = stripDownloadBlock(body);
-  return rest ? `${DOWNLOAD_BLOCK}\n\n${rest}` : `${DOWNLOAD_BLOCK}\n`;
+  return rest ? `${block}\n\n${rest}` : `${block}\n`;
 }
 
 function main(argv) {
-  const transform = { add: addDownloadBlock, strip: stripDownloadBlock }[argv[2]];
+  const repo = process.env.GITHUB_REPOSITORY || DEFAULT_REPO;
+  const transform = { add: (body) => addDownloadBlock(body, repo), strip: stripDownloadBlock }[argv[2]];
   if (!transform || argv.length !== 3) {
     process.stderr.write("usage: release-download-block.mjs add|strip < body\n");
     return 2;

@@ -16,8 +16,8 @@ see that repo for the underlying tooling conventions (CI, blueprints, pre-commit
 
 ## Install
 
-These links always resolve to the newest release; after the first install the
-built-in updater keeps the app current.
+These links resolve to the newest release that ships installers; after the
+first install the built-in updater keeps the app current.
 
 - **macOS:** Apple Silicon, macOS 13.5+ —
   [mullion-helper-arm64.dmg](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-arm64.dmg).
