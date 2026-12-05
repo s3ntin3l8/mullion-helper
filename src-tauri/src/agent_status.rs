@@ -387,9 +387,10 @@ impl AgentProbe for HostStatusProbe {
             Some(Err(_)) | None => {
                 let ready = self.ready.probe_ready();
                 let running = ready != AgentStatus::NotDetected;
-                let status = match (&install, ready) {
-                    (None, AgentStatus::NotDetected) => AgentStatus::NotInstalled,
-                    (Some(_), AgentStatus::NotDetected) => AgentStatus::Stopped {
+                let installed = install.is_some() || self.locator.legacy_root().is_some();
+                let status = match (installed, ready) {
+                    (false, AgentStatus::NotDetected) => AgentStatus::NotInstalled,
+                    (true, AgentStatus::NotDetected) => AgentStatus::Stopped {
                         added_to_server: false,
                     },
                     (_, ready) => ready,
@@ -402,6 +403,7 @@ impl AgentProbe for HostStatusProbe {
             }
         };
         self.observation.set(Observation {
+            legacy_install: install.is_none() && self.locator.legacy_root().is_some(),
             install,
             report,
             mullion_running,

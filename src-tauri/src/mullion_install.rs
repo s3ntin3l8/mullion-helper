@@ -139,6 +139,16 @@ impl Locator {
         Self { candidates }
     }
 
+    /// A candidate holding a release (`current`) but no usable
+    /// `install.json`: an install from before Mullion wrote one, which
+    /// `mullion-host` (and so pairing from the Helper) predates too.
+    pub fn legacy_root(&self) -> Option<PathBuf> {
+        self.candidates
+            .iter()
+            .find(|dir| dir.join("current").exists())
+            .cloned()
+    }
+
     /// The first candidate holding a well-formed `install.json`.
     pub fn find(&self) -> Option<Install> {
         self.candidates.iter().find_map(|dir| {
@@ -217,11 +227,14 @@ impl HostStatus {
         update.target_version.as_deref()
     }
 
-    /// An update is running (`updatePhase` is anything but idle).
+    /// An update is running: `updatePhase` is one of Mullion's in-flight
+    /// phases (`IN_FLIGHT_PHASES` in its update-apply.ts). A finished or
+    /// failed update leaves its last phase behind, which isn't running.
     pub fn updating(&self) -> bool {
-        self.update_phase
-            .as_deref()
-            .is_some_and(|phase| !phase.is_empty() && phase != "idle")
+        matches!(
+            self.update_phase.as_deref(),
+            Some("downloading" | "installing" | "verifying" | "restarting")
+        )
     }
 }
 
@@ -253,6 +266,9 @@ pub struct Observation {
     pub report: Option<Result<StatusReport, String>>,
     /// Something answered Mullion's `/ready` on this computer.
     pub mullion_running: bool,
+    /// No `install.json`, but a release directory: an install too old for
+    /// the Helper.
+    pub legacy_install: bool,
 }
 
 #[derive(Clone, Default)]
@@ -487,6 +503,13 @@ pub(crate) mod tests {
         };
         assert_eq!(status.update_target(), None);
         assert!(status.updating());
+        for phase in ["idle", "failed", "done", ""] {
+            let done = HostStatus {
+                update_phase: Some(phase.into()),
+                ..Default::default()
+            };
+            assert!(!done.updating(), "{phase}");
+        }
     }
 
     #[test]
@@ -514,6 +537,12 @@ pub(crate) mod tests {
             ]))
         );
         assert!(!found.is_primary());
+        // A release without install.json is found as legacy, not as an install.
+        let legacy = root.join("legacy");
+        std::fs::create_dir_all(legacy.join("current")).unwrap();
+        let locator = Locator::new(vec![legacy.clone()]);
+        assert_eq!(locator.find(), None);
+        assert_eq!(locator.legacy_root(), Some(legacy));
         let _ = std::fs::remove_dir_all(root);
     }
 

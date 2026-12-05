@@ -150,7 +150,12 @@ pub enum IngestError {
 }
 
 enum Confirm {
-    Redeem(PairingLink),
+    /// `replace`: pass `--force`. Only ever set for a request Rust itself
+    /// showed as already paired, after the user's second confirmation.
+    Redeem {
+        link: PairingLink,
+        replace: bool,
+    },
     AlreadyExpired,
 }
 
@@ -271,13 +276,18 @@ impl Core {
         }
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Pending(pending) => {
+                let replace = replace_existing
+                    && matches!(pending.preflight.existing, ExistingPairing::Paired { .. });
                 self.phase = Phase::Redeeming {
                     origin: pending.link.origin.clone(),
                     received: pending.received,
                     expires_at: pending.expires_at,
                     preflight: pending.preflight,
                 };
-                Ok(Confirm::Redeem(pending.link))
+                Ok(Confirm::Redeem {
+                    link: pending.link,
+                    replace,
+                })
             }
             expired @ Phase::Expired { .. } => {
                 self.phase = expired;
@@ -295,22 +305,34 @@ impl Core {
         }
     }
 
+    /// `fresh` is the tooling's preflight read after it ran: an install may
+    /// have appeared, so "will install" and "blocked" are re-read rather than
+    /// kept from before.
     fn finish_confirm(
         &mut self,
         link: PairingLink,
         result: Result<Paired, ToolingError>,
+        fresh: Preflight,
         now: Now,
     ) {
         let Phase::Redeeming {
             received,
             expires_at,
-            mut preflight,
+            preflight: before,
             ..
         } = std::mem::replace(&mut self.phase, Phase::Idle)
         else {
             // Unreachable: nothing else leaves Redeeming. Drop the code.
             return;
         };
+        let mut preflight = fresh;
+        // A pairing known from before (or from an exit 4) isn't forgotten
+        // just because the probe hasn't caught up.
+        if matches!(before.existing, ExistingPairing::Paired { .. })
+            && !matches!(preflight.existing, ExistingPairing::Paired { .. })
+        {
+            preflight.existing = before.existing;
+        }
         let error = match result {
             Ok(Paired { warning }) => {
                 // The code is spent: drop it with the link.
@@ -515,12 +537,12 @@ impl HostPairing {
         generation: u64,
         replace_existing: bool,
     ) -> Result<HostPairingView, String> {
-        let link = {
+        let (link, replace) = {
             let mut core = self.lock();
             match core.begin_confirm(generation, replace_existing, Now::current()) {
-                Ok(Confirm::Redeem(link)) => {
+                Ok(Confirm::Redeem { link, replace }) => {
                     self.publish(&core);
-                    link
+                    (link, replace)
                 }
                 Ok(Confirm::AlreadyExpired) => return Ok(self.publish(&core)),
                 Err(error) => {
@@ -535,7 +557,7 @@ impl HostPairing {
         let result = self
             .0
             .tooling
-            .pair(&link.origin, &link.code, replace_existing, &mut |step| {
+            .pair(&link.origin, &link.code, replace, &mut |step| {
                 emit(PairingEvent::Progress(step))
             });
         match &result {
@@ -556,8 +578,9 @@ impl HostPairing {
                 log::warn!("adding this computer to Mullion failed (exit code {exit_code:?})")
             }
         }
+        let fresh = self.0.tooling.preflight();
         let mut core = self.lock();
-        core.finish_confirm(link, result, Now::current());
+        core.finish_confirm(link, result, fresh, Now::current());
         Ok(self.publish(&core))
     }
 
@@ -800,7 +823,7 @@ mod tests {
             start,
         )
         .unwrap();
-        let Ok(Confirm::Redeem(link)) = core.begin_confirm(1, false, start) else {
+        let Ok(Confirm::Redeem { link, .. }) = core.begin_confirm(1, false, start) else {
             panic!("expected to redeem");
         };
         assert_eq!(
@@ -817,7 +840,7 @@ mod tests {
             Err(REDEEMING)
         ));
         assert!(matches!(core.view(), HostPairingView::Redeeming { .. }));
-        core.finish_confirm(link, Ok(Paired::default()), start);
+        core.finish_confirm(link, Ok(Paired::default()), unknown(), start);
         assert_eq!(core.view(), done("https://a.test"));
     }
 
@@ -1009,6 +1032,36 @@ mod tests {
     }
 
     #[test]
+    fn replace_is_ignored_for_a_request_not_shown_as_paired() {
+        let h = harness(Ok(Paired::default()));
+        h.pairing.ingest(&link_for("https://a.test")).unwrap();
+        // A webview asking to replace on its own doesn't get --force.
+        assert_eq!(h.pairing.confirm(1, true).unwrap(), done("https://a.test"));
+        assert_eq!(*h.tooling.replace.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn the_preflight_is_read_again_after_an_attempt() {
+        let h = harness(Err(ToolingError::Failed {
+            exit_code: Some(6),
+            message: "installed, but the code was refused".into(),
+        }));
+        *h.tooling.preflight.lock().unwrap() = Preflight {
+            blocked: None,
+            installs_into: Some("/Users/me/opt/mullion".into()),
+            existing: ExistingPairing::None,
+        };
+        let value = json(&h.pairing.ingest(&link_for("https://a.test")).unwrap());
+        assert_eq!(value["installs_into"], "/Users/me/opt/mullion");
+        // The installer ran: Mullion is installed now.
+        *h.tooling.preflight.lock().unwrap() = unknown();
+        let value = json(&h.pairing.confirm(1, false).unwrap());
+        assert_eq!(value["state"], "pending");
+        assert!(value.get("installs_into").is_none());
+        assert_eq!(value["error"], "installed, but the code was refused");
+    }
+
+    #[test]
     fn already_paired_from_the_tooling_asks_for_the_second_confirmation() {
         let h = harness(Err(ToolingError::AlreadyPaired));
         h.pairing.ingest(&link_for("https://a.test")).unwrap();
@@ -1113,7 +1166,7 @@ mod tests {
                 start,
             )
             .unwrap();
-        let Ok(Confirm::Redeem(link)) = core.begin_confirm(1, false, start) else {
+        let Ok(Confirm::Redeem { link, .. }) = core.begin_confirm(1, false, start) else {
             panic!("expected to redeem");
         };
         let later = Now {
@@ -1127,6 +1180,7 @@ mod tests {
             Err(ToolingError::NotAvailable {
                 reason: "no".into(),
             }),
+            unknown(),
             later,
         );
         assert!(matches!(core.view(), HostPairingView::Expired { .. }));

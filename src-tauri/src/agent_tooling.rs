@@ -188,6 +188,35 @@ struct PairRun {
     code: Option<i32>,
     last_failure: Option<String>,
     host_id: bool,
+    /// The code was redeemed (a `pair`/`ok` step or a `hostId`): a retry
+    /// can't use it again, whatever happens next.
+    spent: bool,
+    /// `install.sh` ignored the code because this computer is already
+    /// paired (its "==> Already paired (…)" line).
+    ignored_as_paired: bool,
+    /// Set when the child couldn't run or was killed at the deadline.
+    error: Option<RunError>,
+}
+
+/// `install.sh`'s line when an identity exists and the code goes unused.
+fn says_already_paired(detail: &str) -> bool {
+    detail.contains("Already paired (") && detail.contains("pairing code is ignored")
+}
+
+const SPENT_BUT_UNFINISHED: &str = "This computer was added, but Mullion's setup didn't finish in time. Check that Mullion is running (restart it if not) — don't use the code again.";
+
+/// The outcome when the child didn't finish normally, if it didn't.
+fn interrupted(run: &PairRun, what: &str) -> Option<Result<Paired, ToolingError>> {
+    match run.error.as_ref()? {
+        RunError::TimedOut if run.spent => Some(Ok(Paired {
+            warning: Some(SPENT_BUT_UNFINISHED.into()),
+        })),
+        RunError::TimedOut => Some(Err(timed_out(what))),
+        RunError::Spawn(error) => Some(Err(ToolingError::Failed {
+            exit_code: None,
+            message: format!("Couldn't run {what}: {error}"),
+        })),
+    }
 }
 
 fn run_pairing_child(
@@ -195,11 +224,14 @@ fn run_pairing_child(
     code: &PairingCode,
     deadline: Instant,
     progress: &mut dyn FnMut(ToolingStep),
-) -> Result<PairRun, RunError> {
+) -> PairRun {
     let mut run = PairRun {
         code: None,
         last_failure: None,
         host_id: false,
+        spent: false,
+        ignored_as_paired: false,
+        error: None,
     };
     let stdin = format!("{}\n", code.expose());
     let finished = child_run::run(
@@ -216,9 +248,19 @@ fn run_pairing_child(
                 }
             }
             run.host_id |= line.host_id;
+            run.spent |=
+                line.host_id || (line.step.step == "pair" && line.step.status == StepStatus::Ok);
+            run.ignored_as_paired |= line.step.detail.as_deref().is_some_and(says_already_paired);
             progress(line.step);
         },
-    )?;
+    );
+    let finished = match finished {
+        Ok(finished) => finished,
+        Err(error) => {
+            run.error = Some(error);
+            return run;
+        }
+    };
     run.code = finished.code;
     if run.last_failure.is_none() {
         run.last_failure = finished
@@ -228,7 +270,7 @@ fn run_pairing_child(
             .find(|line| !line.trim().is_empty())
             .map(|line| scrub(line.trim(), code));
     }
-    Ok(run)
+    run
 }
 
 fn with_detail(summary: &str, detail: Option<&str>) -> String {
@@ -295,17 +337,8 @@ impl HostCliTooling {
         progress: &mut dyn FnMut(ToolingStep),
     ) -> Result<Paired, ToolingError> {
         let command = self.cli.command(&Self::pair_args(origin, replace_existing));
-        let run = match run_pairing_child(command, code, deadline, progress) {
-            Ok(run) => run,
-            Err(RunError::TimedOut) => return Err(timed_out("Mullion")),
-            Err(RunError::Spawn(error)) => {
-                return Err(ToolingError::Failed {
-                    exit_code: None,
-                    message: format!("Couldn't run Mullion's mullion-host: {error}"),
-                })
-            }
-        };
-        pair_outcome(run, origin)
+        let run = run_pairing_child(command, code, deadline, progress);
+        interrupted(&run, "Mullion's mullion-host").unwrap_or_else(|| pair_outcome(run, origin))
     }
 }
 
@@ -499,7 +532,15 @@ impl Fetch for CurlFetch {
         let program = if cfg!(windows) { "curl.exe" } else { "curl" };
         let mut command = crate::headless_process::command(program);
         command
-            .args(["-fsSL", "--proto", "=https", "--tlsv1.2", "--max-time"])
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--tlsv1.2",
+                "--max-time",
+            ])
             .arg(timeout.as_secs().max(1).to_string())
             .arg("-o")
             .arg(dest)
@@ -601,17 +642,9 @@ impl InstallerTooling {
             detail: None,
         });
         let invocation = installer_invocation(self.kind, &script, &self.install_root, origin);
-        let run = match run_pairing_child(invocation.command(), code, deadline, progress) {
-            Ok(run) => run,
-            Err(RunError::TimedOut) => return Err(timed_out("Mullion's installer")),
-            Err(RunError::Spawn(error)) => {
-                return Err(failed(format!(
-                    "Couldn't run Mullion's installer ({}): {error}",
-                    invocation.program
-                )))
-            }
-        };
-        installer_outcome(run)
+        let run = run_pairing_child(invocation.command(), code, deadline, progress);
+        let what = format!("Mullion's installer ({})", invocation.program);
+        interrupted(&run, &what).unwrap_or_else(|| installer_outcome(run))
     }
 }
 
@@ -619,6 +652,9 @@ impl InstallerTooling {
 fn installer_outcome(run: PairRun) -> Result<Paired, ToolingError> {
     let detail = run.last_failure.as_deref();
     let message = match run.code {
+        // An identity was already there: the code went unused. The second
+        // confirmation then goes through `mullion-host pair --force`.
+        Some(0) if run.ignored_as_paired => return Err(ToolingError::AlreadyPaired),
         Some(0) => return Ok(Paired::default()),
         Some(2) => with_detail(
             "Mullion can't be installed on this computer as it is.",
@@ -677,16 +713,20 @@ pub enum Selection {
 }
 
 /// `install.json` present and `mullion-host` understood → `mullion-host`;
-/// nothing installed → the installer; installed but too old (no `hostCli`, or
-/// an unknown `schemaVersion`) → blocked. `report` is `None` before the CLI
-/// has been asked.
+/// nothing installed → the installer; installed but too old (no
+/// `install.json` beside its `current`, no `hostCli`, or an unknown
+/// `schemaVersion`) → blocked. `report` is `None` before the CLI has been
+/// asked.
 pub fn select(
     install: Option<&Install>,
+    legacy_install: bool,
     report: Option<&Result<StatusReport, String>>,
     mullion_running: bool,
 ) -> Selection {
     let Some(install) = install else {
-        return if mullion_running {
+        return if legacy_install {
+            Selection::Blocked(TOO_OLD.into())
+        } else if mullion_running {
             Selection::Blocked(NOT_FOUND.into())
         } else {
             Selection::Installer
@@ -726,7 +766,9 @@ pub fn existing_pairing(observation: &Observation) -> ExistingPairing {
                 ExistingPairing::None
             }
         }
-        (None, _) if !observation.mullion_running => ExistingPairing::None,
+        (None, _) if !observation.mullion_running && !observation.legacy_install => {
+            ExistingPairing::None
+        }
         _ => ExistingPairing::Unknown,
     }
 }
@@ -755,13 +797,21 @@ impl AgentTooling for LocalTooling {
     fn preflight(&self) -> Preflight {
         let observation = self.observation.get();
         let install = self.locator.find();
-        let existing = existing_pairing(&observation);
-        let report = if install == observation.install {
-            observation.report.as_ref()
+        let legacy = install.is_none() && self.locator.legacy_root().is_some();
+        // The probe may not have seen this install yet (a link at startup).
+        let current = install == observation.install;
+        let existing = if current {
+            existing_pairing(&observation)
         } else {
-            None
+            ExistingPairing::Unknown
         };
-        match select(install.as_ref(), report, observation.mullion_running) {
+        let report = current.then_some(observation.report.as_ref()).flatten();
+        match select(
+            install.as_ref(),
+            legacy,
+            report,
+            observation.mullion_running,
+        ) {
             Selection::HostCli(_) => Preflight {
                 blocked: None,
                 installs_into: None,
@@ -791,7 +841,8 @@ impl AgentTooling for LocalTooling {
             .and_then(Install::host_cli)
             .map(|cli| cli.status());
         let mullion_running = self.observation.get().mullion_running;
-        match select(install.as_ref(), report.as_ref(), mullion_running) {
+        let legacy = install.is_none() && self.locator.legacy_root().is_some();
+        match select(install.as_ref(), legacy, report.as_ref(), mullion_running) {
             Selection::Blocked(reason) => Err(ToolingError::NotAvailable { reason }),
             Selection::Installer => self.installer.pair_until(origin, code, deadline, progress),
             Selection::HostCli(cli) => HostCliTooling::new(cli).pair_until(
@@ -888,19 +939,24 @@ pub(crate) mod tests {
 
     #[test]
     fn selection_follows_the_install() {
-        assert_eq!(select(None, None, false), Selection::Installer);
+        assert_eq!(select(None, false, None, false), Selection::Installer);
+        // A release from before install.json: `current` but no install.json.
         assert_eq!(
-            select(None, None, true),
+            select(None, true, None, false),
+            Selection::Blocked(TOO_OLD.into())
+        );
+        assert_eq!(
+            select(None, false, None, true),
             Selection::Blocked(NOT_FOUND.into())
         );
         let old = install(None, "agent");
         assert_eq!(
-            select(Some(&old), None, true),
+            select(Some(&old), false, None, true),
             Selection::Blocked(TOO_OLD.into())
         );
         let current = install(Some(cli_argv()), "agent");
         assert_eq!(
-            select(Some(&current), None, false),
+            select(Some(&current), false, None, false),
             Selection::HostCli(HostCli::new(cli_argv()))
         );
         let agent = HostStatus {
@@ -910,12 +966,13 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(
-            select(Some(&current), Some(&known(agent)), false),
+            select(Some(&current), false, Some(&known(agent)), false),
             Selection::HostCli(HostCli::new(cli_argv()))
         );
         assert_eq!(
             select(
                 Some(&current),
+                false,
                 Some(&Ok(StatusReport::UnsupportedSchema(2))),
                 false
             ),
@@ -928,15 +985,20 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(
-            select(Some(&current), Some(&known(primary)), false),
+            select(Some(&current), false, Some(&known(primary)), false),
             Selection::Blocked(PRIMARY.into())
         );
         assert_eq!(
-            select(Some(&install(Some(cli_argv()), "primary")), None, false),
+            select(
+                Some(&install(Some(cli_argv()), "primary")),
+                false,
+                None,
+                false
+            ),
             Selection::Blocked(PRIMARY.into())
         );
         assert!(matches!(
-            select(Some(&current), Some(&Err("boom".into())), false),
+            select(Some(&current), false, Some(&Err("boom".into())), false),
             Selection::Blocked(reason) if reason.contains("boom")
         ));
     }
@@ -953,6 +1015,7 @@ pub(crate) mod tests {
                 ..Default::default()
             })),
             mullion_running: true,
+            legacy_install: false,
         };
         assert_eq!(
             existing_pairing(&paired),
@@ -1067,7 +1130,43 @@ pub(crate) mod tests {
             code,
             last_failure: last_failure.map(str::to_owned),
             host_id,
+            spent: host_id,
+            ignored_as_paired: false,
+            error: None,
         }
+    }
+
+    #[test]
+    fn a_timeout_after_the_code_was_spent_is_not_a_retry() {
+        let mut run = run_with(None, false, None);
+        run.error = Some(RunError::TimedOut);
+        assert!(matches!(
+            interrupted(&run, "x"),
+            Some(Err(ToolingError::Failed { .. }))
+        ));
+        run.spent = true;
+        assert_eq!(
+            interrupted(&run, "x"),
+            Some(Ok(Paired {
+                warning: Some(SPENT_BUT_UNFINISHED.into())
+            }))
+        );
+        run.error = Some(RunError::Spawn("no such file".into()));
+        assert!(matches!(
+            interrupted(&run, "x"),
+            Some(Err(ToolingError::Failed { message, .. })) if message.contains("no such file")
+        ));
+        run.error = None;
+        assert_eq!(interrupted(&run, "x"), None);
+    }
+
+    #[test]
+    fn an_installer_that_ignored_the_code_reports_already_paired() {
+        assert!(says_already_paired("==> Already paired (/h/data/sessions/agent-identity.json exists), so the supplied pairing code is ignored — set MULLION_AGENT_PAIRING_FORCE=1 to re-pair on purpose."));
+        assert!(!says_already_paired("==> Installing"));
+        let mut run = run_with(Some(0), false, None);
+        run.ignored_as_paired = true;
+        assert_eq!(installer_outcome(run), Err(ToolingError::AlreadyPaired));
     }
 
     #[test]
@@ -1247,7 +1346,18 @@ pub(crate) mod tests {
 
         #[test]
         fn host_cli_maps_its_exit_codes() {
-            for (exit, expect_ok) in [(0, true), (5, false), (6, false), (7, false), (9, true)] {
+            for (exit, expect_ok) in [
+                (0, true),
+                (2, false),
+                (3, false),
+                (4, false),
+                (5, false),
+                (6, false),
+                (7, false),
+                (8, false),
+                (9, true),
+                (10, false),
+            ] {
                 let dir = temp_dir("hostcli-exit");
                 let done = format!(
                     r#"{{"schemaVersion":1,"step":"done","status":"fail","exitCode":{exit}}}"#
@@ -1259,6 +1369,7 @@ pub(crate) mod tests {
                 ]));
                 let result = tooling.pair("https://m.example.com", &code(), false, &mut |_| {});
                 assert_eq!(result.is_ok(), expect_ok, "{exit}: {result:?}");
+                assert_code_only_on_stdin(&dir);
                 let _ = std::fs::remove_dir_all(dir);
             }
         }
@@ -1365,7 +1476,7 @@ pub(crate) mod tests {
 
         #[test]
         fn installer_exit_codes_reach_the_user() {
-            for exit in [1, 2, 3, 4, 6] {
+            for exit in [1, 2, 3, 4, 5, 6] {
                 let dir = temp_dir("installer-exit");
                 let fail = format!(
                     r#"{{"step":"fetch","status":"fail","detail":"reason {exit}","exitCode":{exit}}}"#
