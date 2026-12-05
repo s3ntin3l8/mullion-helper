@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { within, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -38,7 +38,9 @@ const { mockApi } = vi.hoisted(() => {
       submitHostPairingLink: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
       submitHostPairingParts: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
       cancelHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
-      confirmHostPairing: vi.fn<(generation: number) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
+      confirmHostPairing: vi.fn<(generation: number, replaceExisting: boolean) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
+      openMullionDashboard: vi.fn(async (): Promise<void> => undefined),
+      updateMullion: vi.fn(async () => ({ version: "1.3.0" as string | null, phase: "downloading" as string | null })),
     },
   };
 });
@@ -331,7 +333,7 @@ describe("Mullion Helper window", () => {
   });
 
   it("puts a pending request to add this computer above the bridge card and confirms it under the UI guard", async () => {
-    mockApi.hostPairing.mockResolvedValueOnce({ state: "pending", generation: 3, server_origin: "https://m.example.com", expires_at: "2026-12-05T17:40:00Z", insecure_transport: false, existing_pairing: "unknown" });
+    mockApi.hostPairing.mockResolvedValueOnce({ state: "pending", generation: 3, server_origin: "https://m.example.com", expires_at: "2026-12-05T17:40:00Z", insecure_transport: false, existing_pairing: { state: "unknown" } });
     const user = userEvent.setup();
     const { container } = render(<App />);
     const heading = await screen.findByText(/Add this computer to the Mullion server at/);
@@ -340,6 +342,39 @@ describe("Mullion Helper window", () => {
     await user.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(mockApi.endUiOperation).toHaveBeenCalledWith(1, true));
     expect(mockApi.beginUiOperation).toHaveBeenCalled();
-    expect(mockApi.confirmHostPairing).toHaveBeenCalledExactlyOnceWith(3);
+    expect(mockApi.confirmHostPairing).toHaveBeenCalledExactlyOnceWith(3, false);
+  });
+
+  it("shows Mullion's update next to the Helper's in one Updates section", async () => {
+    mockApi.updateStatus.mockResolvedValueOnce({ available: true, version: "9.0.0", notes: null });
+    const agent: AgentStatus = { state: "connected", primary: "https://m.example.com", sessions: 1, label: "Mullion on this computer: connected", version: "1.2.3", has_dashboard: true, update_target: "1.3.0", can_update: true };
+    // HostPairing and Updates each ask once.
+    mockApi.agentStatus.mockResolvedValueOnce(agent).mockResolvedValueOnce(agent);
+    const user = userEvent.setup();
+    render(<App />);
+    const section = await screen.findByRole("region", { name: "Updates" });
+    expect(await within(section).findByText("Mullion 1.3.0 is available")).toBeVisible();
+    expect(within(section).getByText("Mullion Helper 9.0.0 is available")).toBeVisible();
+    expect(within(section).getByText("This computer runs Mullion 1.2.3.")).toBeVisible();
+    await user.click(within(section).getByRole("button", { name: "Update Mullion" }));
+    await waitFor(() => expect(mockApi.updateMullion).toHaveBeenCalledTimes(1));
+    expect(mockApi.beginUiOperation).toHaveBeenCalled();
+  });
+
+  it("shows a running Mullion update's phase instead of the button", async () => {
+    const agent: AgentStatus = { state: "connected", label: "Mullion on this computer: connected", update_target: "1.3.0", update_phase: "downloading", can_update: true };
+    // HostPairing and Updates each ask once.
+    mockApi.agentStatus.mockResolvedValueOnce(agent).mockResolvedValueOnce(agent);
+    render(<App />);
+    const section = await screen.findByRole("region", { name: "Updates" });
+    expect(await within(section).findByText("Updating Mullion…")).toBeVisible();
+    expect(within(section).getByText("downloading")).toBeVisible();
+    expect(within(section).queryByRole("button", { name: "Update Mullion" })).not.toBeInTheDocument();
+  });
+
+  it("has no Updates section when nothing needs updating", async () => {
+    render(<App />);
+    await screen.findByText("Mullion on this computer: not detected");
+    expect(screen.queryByRole("region", { name: "Updates" })).not.toBeInTheDocument();
   });
 });

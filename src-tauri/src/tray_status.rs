@@ -42,6 +42,57 @@ enum Palette {
     Inactive = 3,
 }
 
+/// What the local Mullion agent adds to the tray icon. Ordered by how much
+/// it should stand out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentAttention {
+    /// Not installed, not added to a server, or a server here: nothing to say.
+    #[default]
+    Quiet,
+    /// Connected to its server.
+    Connected,
+    /// A Mullion update is available (or running).
+    UpdateAvailable,
+    /// Added to a server, but not connected (or not running).
+    Disconnected,
+}
+
+impl AgentAttention {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Connected,
+            2 => Self::UpdateAvailable,
+            3 => Self::Disconnected,
+            _ => Self::Quiet,
+        }
+    }
+
+    /// The tooltip's agent part.
+    fn tooltip_suffix(self) -> &'static str {
+        match self {
+            Self::Quiet | Self::Connected => "",
+            Self::UpdateAvailable => " · Mullion update available",
+            Self::Disconnected => " · Mullion disconnected",
+        }
+    }
+}
+
+/// The icon shows the more urgent of the bridge and the agent. The bridge
+/// is optional, so an idle bridge next to a connected agent reads as
+/// connected.
+fn combined_palette(bridge: Palette, agent: AgentAttention) -> Palette {
+    match (bridge, agent) {
+        (Palette::Attention, _) | (_, AgentAttention::Disconnected) => Palette::Attention,
+        (Palette::Transitional, _) | (_, AgentAttention::UpdateAvailable) => Palette::Transitional,
+        (Palette::Inactive, AgentAttention::Connected) => Palette::Connected,
+        (bridge, _) => bridge,
+    }
+}
+
+fn palette_from_u8(value: u8) -> Palette {
+    PALETTES[usize::from(value).min(PALETTES.len() - 1)]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Presentation {
     palette: Palette,
@@ -90,7 +141,10 @@ impl Presentation {
 struct Inner<R: Runtime> {
     app: AppHandle<R>,
     status_item: MenuItem<R>,
+    /// The bridge's own palette and label; the icon combines it with `agent`.
     palette: AtomicU8,
+    bridge_label: Mutex<&'static str>,
+    agent: AtomicU8,
     shutdown: AtomicBool,
     animation: Mutex<Option<JoinHandle<()>>>,
     blocking_shutdown: Mutex<()>,
@@ -117,6 +171,8 @@ impl<R: Runtime> TrayStatus<R> {
             app,
             status_item,
             palette: AtomicU8::new(presentation.palette as u8),
+            bridge_label: Mutex::new(presentation.label),
+            agent: AtomicU8::new(AgentAttention::Quiet as u8),
             shutdown: AtomicBool::new(false),
             animation: Mutex::new(None),
             blocking_shutdown: Mutex::new(()),
@@ -146,9 +202,25 @@ impl<R: Runtime> TrayStatus<R> {
         self.0
             .palette
             .store(presentation.palette as u8, Ordering::SeqCst);
+        *self.0.bridge_label.lock().expect("label mutex poisoned") = presentation.label;
         let _ = self.0.status_item.set_text(menu_text(presentation.label));
+        self.refresh_tooltip();
+    }
+
+    /// The local Mullion agent's part of the icon and tooltip.
+    pub fn update_agent(&self, agent: AgentAttention) {
+        self.0.agent.store(agent as u8, Ordering::SeqCst);
+        self.refresh_tooltip();
+    }
+
+    fn refresh_tooltip(&self) {
+        let label = *self.0.bridge_label.lock().expect("label mutex poisoned");
+        let agent = AgentAttention::from_u8(self.0.agent.load(Ordering::SeqCst));
         if let Some(tray) = self.0.app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_tooltip(Some(format!("Mullion Helper — {}", presentation.label)));
+            let _ = tray.set_tooltip(Some(format!(
+                "Mullion Helper — {label}{}",
+                agent.tooltip_suffix()
+            )));
         }
     }
 
@@ -204,7 +276,10 @@ impl<R: Runtime> TrayStatus<R> {
     }
 
     fn palette(&self) -> usize {
-        self.0.palette.load(Ordering::SeqCst) as usize
+        combined_palette(
+            palette_from_u8(self.0.palette.load(Ordering::SeqCst)),
+            AgentAttention::from_u8(self.0.agent.load(Ordering::SeqCst)),
+        ) as usize
     }
 
     fn icon(&self, palette: usize, frame: usize) -> Image<'_> {
@@ -433,6 +508,42 @@ mod tests {
             assert!(!template);
             assert_eq!(&frames[0][..12], &base.rgba()[..12]);
             assert_eq!(frames[0][12..15], COLORS[palette as usize]);
+        }
+    }
+
+    #[test]
+    fn the_icon_shows_the_more_urgent_of_bridge_and_agent() {
+        use AgentAttention::*;
+        let cases = [
+            (Palette::Inactive, Quiet, Palette::Inactive),
+            (Palette::Inactive, Connected, Palette::Connected),
+            (Palette::Connected, Connected, Palette::Connected),
+            (Palette::Connected, UpdateAvailable, Palette::Transitional),
+            (Palette::Inactive, UpdateAvailable, Palette::Transitional),
+            (Palette::Connected, Disconnected, Palette::Attention),
+            (Palette::Inactive, Disconnected, Palette::Attention),
+            (Palette::Transitional, Connected, Palette::Transitional),
+            (Palette::Attention, Connected, Palette::Attention),
+            (Palette::Attention, UpdateAvailable, Palette::Attention),
+        ];
+        for (bridge, agent, expected) in cases {
+            assert_eq!(
+                combined_palette(bridge, agent),
+                expected,
+                "{bridge:?} + {agent:?}"
+            );
+        }
+        for attention in [Quiet, Connected, UpdateAvailable, Disconnected] {
+            assert_eq!(AgentAttention::from_u8(attention as u8), attention);
+        }
+        assert_eq!(Disconnected.tooltip_suffix(), " · Mullion disconnected");
+        assert_eq!(
+            UpdateAvailable.tooltip_suffix(),
+            " · Mullion update available"
+        );
+        assert_eq!(Connected.tooltip_suffix(), "");
+        for palette in PALETTES {
+            assert_eq!(palette_from_u8(palette as u8), palette);
         }
     }
 

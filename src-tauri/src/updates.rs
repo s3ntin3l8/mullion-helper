@@ -104,6 +104,7 @@ impl Updates {
                 Ok(summarize(update.map(|value| (value.version, value.body))))
             },
             |status| {
+                crate::on_helper_update_status(app, status);
                 if let Err(error) = app.emit("update-status", status) {
                     log::warn!("could not emit update status: {error}");
                 }

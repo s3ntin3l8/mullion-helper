@@ -120,15 +120,21 @@ describe("adding this computer to Mullion", () => {
     await api.submitHostPairingLink("mullion://pair?x");
     await api.submitHostPairingParts("https://m.example.com", "c0de");
     await api.cancelHostPairing();
-    await api.confirmHostPairing(7);
+    await api.confirmHostPairing(7, false);
+    await api.confirmHostPairing(8, true);
     await api.agentStatus();
+    await api.openMullionDashboard();
+    await api.updateMullion();
     expect(invokeMock.mock.calls).toEqual([
       ["get_host_pairing"],
       ["submit_host_pairing_link", { link: "mullion://pair?x" }],
       ["submit_host_pairing_parts", { serverUrl: "https://m.example.com", code: "c0de" }],
       ["cancel_host_pairing"],
-      ["confirm_host_pairing", { generation: 7 }],
+      ["confirm_host_pairing", { generation: 7, replaceExisting: false }],
+      ["confirm_host_pairing", { generation: 8, replaceExisting: true }],
       ["agent_status"],
+      ["open_mullion_dashboard"],
+      ["update_mullion"],
     ]);
   });
 });

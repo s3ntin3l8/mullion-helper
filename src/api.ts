@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion, getName } from "@tauri-apps/api/app";
-import type { AgentSocketList, AgentStatus, BridgeStatus, HostPairingView, Settings, UpdateResult } from "./types";
+import type { AgentSocketList, AgentStatus, BridgeStatus, HostPairingView, MullionUpdateStarted, Settings, UpdateResult } from "./types";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 const demoAgentStatus: AgentStatus = { state: "not_detected", label: "Mullion on this computer: not detected" };
@@ -26,7 +26,12 @@ export const api = {
   submitHostPairingParts: (serverUrl: string, code: string) => invoke<HostPairingView>("submit_host_pairing_parts", { serverUrl, code }),
   cancelHostPairing: () => invoke<HostPairingView>("cancel_host_pairing"),
   // `generation` names the request the user saw; Rust refuses a newer one.
-  confirmHostPairing: (generation: number) => invoke<HostPairingView>("confirm_host_pairing", { generation }),
+  // `replaceExisting` is the explicit second confirmation for a computer
+  // that is already added to a server; Rust refuses a replace without it.
+  confirmHostPairing: (generation: number, replaceExisting: boolean) => invoke<HostPairingView>("confirm_host_pairing", { generation, replaceExisting }),
+  // Rust opens the URL `mullion-host status` reported; the window never passes one.
+  openMullionDashboard: () => invoke<void>("open_mullion_dashboard"),
+  updateMullion: () => invoke<MullionUpdateStarted>("update_mullion"),
   agentStatus: () => inTauri ? invoke<AgentStatus>("agent_status") : Promise.resolve(demoAgentStatus),
   diagnosticsPath: () => inTauri ? invoke<string>("diagnostics_path") : Promise.resolve(null),
   version: () => inTauri ? getVersion() : Promise.resolve(null),

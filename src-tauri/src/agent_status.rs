@@ -1,17 +1,25 @@
-//! "Is Mullion running on this computer?" — a small probe of the local
-//! `GET /ready` endpoint, shown in the tray menu and the window.
+//! "Is Mullion running on this computer?" — shown in the tray menu, the tray
+//! icon and the window.
 //!
-//! The probe can't tell a Mullion agent from a primary, or from an unrelated
-//! app that happens to answer on the same port with the same shape, so the
+//! [`HostStatusProbe`] asks the install's own `mullion-host status --json`
+//! (found through `install.json`) for its role, version, sessions, the
+//! agent's channel, the dashboard URL and any available update. Where there
+//! is no `mullion-host` to ask (nothing installed, an install from before it,
+//! or it can't run), it falls back to a small probe of the local
+//! `GET /ready`, which can't tell a Mullion agent from a primary, so those
 //! labels stay neutral ("Mullion on this computer: …").
 
+use crate::mullion_install::{
+    HostStatus, Leftover, Locator, Observation, SharedObservation, StatusReport,
+};
+use crate::tray_status::AgentAttention;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
@@ -23,10 +31,18 @@ pub const EVENT: &str = "agent-status";
 const DEFAULT_ADDR: ([u8; 4], u16) = ([127, 0, 0, 1], 3000);
 const TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_RESPONSE: usize = 16 * 1024;
-const PROBE_INTERVAL: Duration = Duration::from_secs(15);
+/// Each probe starts a Node process (`mullion-host status`), so idle
+/// probing is slow; pairing and updates nudge an immediate one.
+const PROBE_INTERVAL: Duration = Duration::from_secs(60);
+/// While Mullion updates itself, so the window follows its phases.
+const UPDATING_INTERVAL: Duration = Duration::from_secs(2);
+/// After a pairing: how often, and how many times, to probe while the
+/// agent's channel comes up (so the icon doesn't stay red for a minute).
+const BURST_INTERVAL: Duration = Duration::from_secs(2);
+const BURST_PROBES: u8 = 10;
 const SLEEP_STEP: Duration = Duration::from_millis(200);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum AgentStatus {
     /// `/ready` answered 200 with the expected shape.
@@ -35,37 +51,230 @@ pub enum AgentStatus {
     NotReady,
     /// Refused, timed out, or anything else.
     NotDetected,
+    /// `mullion-host`: no install here.
+    NotInstalled,
+    /// Installed, but its service isn't running. `added_to_server`: it is
+    /// added to a server, so being stopped means being disconnected.
+    Stopped { added_to_server: bool },
+    /// An agent that isn't added to a server yet.
+    NotPaired {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sessions: Option<u64>,
+    },
+    /// An agent whose channel to its server is up.
+    Connected {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        primary: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sessions: Option<u64>,
+    },
+    /// An agent added to a server whose channel isn't up.
+    Disconnected {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        primary: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sessions: Option<u64>,
+        /// `channel.state`, when the daemon reported one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+    },
+    /// A Mullion server (primary) runs here.
+    Primary {
+        running: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sessions: Option<u64>,
+    },
+    /// `mullion-host` answered with a `schemaVersion` this Helper doesn't know.
+    UpdateMullion,
+}
+
+fn sessions_text(sessions: Option<u64>) -> String {
+    match sessions {
+        Some(1) => " (1 session)".into(),
+        Some(count) => format!(" ({count} sessions)"),
+        None => String::new(),
+    }
 }
 
 impl AgentStatus {
-    pub fn label(self) -> String {
-        match self {
-            Self::Running { sessions } => format!(
-                "Mullion on this computer: running ({sessions} {})",
-                if sessions == 1 { "session" } else { "sessions" }
+    pub fn label(&self) -> String {
+        let state = match self {
+            Self::Running { sessions } => format!("running{}", sessions_text(Some(*sessions))),
+            Self::NotReady => "starting".into(),
+            Self::NotDetected => "not detected".into(),
+            Self::NotInstalled => "not installed".into(),
+            Self::Stopped { .. } => "not running".into(),
+            // "Added to a server", never "paired": the SSH bridge owns that word.
+            Self::NotPaired { sessions } => {
+                format!("not added to a server yet{}", sessions_text(*sessions))
+            }
+            Self::Connected { primary, sessions } => format!(
+                "connected to {}{}",
+                primary.as_deref().unwrap_or("its server"),
+                sessions_text(*sessions)
             ),
-            Self::NotReady => "Mullion on this computer: starting".into(),
-            Self::NotDetected => "Mullion on this computer: not detected".into(),
+            Self::Disconnected {
+                primary, sessions, ..
+            } => format!(
+                "disconnected from {}{}",
+                primary.as_deref().unwrap_or("its server"),
+                sessions_text(*sessions)
+            ),
+            Self::Primary { running, sessions } => format!(
+                "Mullion server, {}{}",
+                if *running { "running" } else { "not running" },
+                sessions_text(*sessions)
+            ),
+            Self::UpdateMullion => "update Mullion to show its status here".into(),
+        };
+        format!("Mullion on this computer: {state}")
+    }
+}
+
+/// One probe's answer: the status plus what `mullion-host` adds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentReport {
+    pub status: AgentStatus,
+    pub version: Option<String>,
+    /// Opened by "Open dashboard", only through `open_dashboard`.
+    pub dashboard_url: Option<String>,
+    /// The version an available Mullion update goes to.
+    pub update_target: Option<String>,
+    /// The running update's phase (`None` when idle).
+    pub update_phase: Option<String>,
+    /// `mullion-host update` can run (there is a CLI to run it).
+    pub can_update: bool,
+}
+
+impl AgentReport {
+    pub fn bare(status: AgentStatus) -> Self {
+        Self {
+            status,
+            version: None,
+            dashboard_url: None,
+            update_target: None,
+            update_phase: None,
+            can_update: false,
         }
     }
 
-    pub fn view(self) -> AgentStatusView {
+    pub fn label(&self) -> String {
+        let label = self.status.label();
+        match &self.version {
+            Some(version) => format!("{label} · v{version}"),
+            None => label,
+        }
+    }
+
+    /// The tray menu's "Update Mullion" line, when there is one.
+    pub fn update_menu_text(&self) -> Option<String> {
+        if let Some(phase) = &self.update_phase {
+            return Some(format!("Updating Mullion ({phase})…"));
+        }
+        let target = self.update_target.as_ref().filter(|_| self.can_update)?;
+        Some(format!("Update Mullion to {target}"))
+    }
+
+    pub fn attention(&self) -> AgentAttention {
+        match &self.status {
+            AgentStatus::Disconnected { .. }
+            | AgentStatus::Stopped {
+                added_to_server: true,
+            } => AgentAttention::Disconnected,
+            _ if self.update_phase.is_some() || self.update_target.is_some() => {
+                AgentAttention::UpdateAvailable
+            }
+            AgentStatus::Connected { .. } => AgentAttention::Connected,
+            _ => AgentAttention::Quiet,
+        }
+    }
+
+    pub fn view(&self) -> AgentStatusView {
         AgentStatusView {
-            status: self,
+            status: self.status.clone(),
             label: self.label(),
+            version: self.version.clone(),
+            has_dashboard: self.dashboard_url.is_some(),
+            update_target: self.update_target.clone(),
+            update_phase: self.update_phase.clone(),
+            can_update: self.can_update,
         }
     }
 }
 
+/// What the webview sees. The dashboard URL itself stays in Rust: the window
+/// asks Rust to open it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AgentStatusView {
     #[serde(flatten)]
     status: AgentStatus,
     label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    has_dashboard: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_phase: Option<String>,
+    can_update: bool,
+}
+
+/// An http(s) URL, or nothing.
+fn http_url(url: Option<&str>) -> Option<String> {
+    let parsed = url::Url::parse(url?).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.to_string())
+}
+
+/// Reads `mullion-host status --json` (schema 1) as a report.
+pub fn report_from_host_status(status: &HostStatus) -> AgentReport {
+    let sessions = status.sessions.map(|sessions| sessions.alive);
+    let primary = status
+        .channel
+        .as_ref()
+        .and_then(|channel| channel.primary_origin.clone())
+        .or_else(|| status.dashboard_url.clone());
+    let state = if !status.installed {
+        AgentStatus::NotInstalled
+    } else if status.is_primary() {
+        AgentStatus::Primary {
+            running: status.running,
+            sessions,
+        }
+    } else if !status.running {
+        AgentStatus::Stopped {
+            added_to_server: status.paired,
+        }
+    } else if !status.paired {
+        AgentStatus::NotPaired { sessions }
+    } else {
+        match status
+            .channel
+            .as_ref()
+            .map(|channel| channel.state.as_str())
+        {
+            Some("ready") => AgentStatus::Connected { primary, sessions },
+            channel => AgentStatus::Disconnected {
+                primary,
+                sessions,
+                channel: channel.map(str::to_owned),
+            },
+        }
+    };
+    AgentReport {
+        status: state,
+        version: status.version.clone(),
+        dashboard_url: http_url(status.dashboard_url.as_deref()),
+        update_target: status.update_target().map(str::to_owned),
+        update_phase: status
+            .updating()
+            .then(|| status.update_phase.clone())
+            .flatten(),
+        can_update: status.installed,
+    }
 }
 
 pub trait AgentProbe: Send + Sync {
-    fn probe(&self) -> AgentStatus;
+    fn probe(&self) -> AgentReport;
 }
 
 /// A hand-written HTTP/1.1 `GET /ready` over a plain `TcpStream` — no HTTP
@@ -128,10 +337,125 @@ impl ReadyEndpointProbe {
     }
 }
 
-impl AgentProbe for ReadyEndpointProbe {
-    fn probe(&self) -> AgentStatus {
+impl ReadyEndpointProbe {
+    pub fn probe_ready(&self) -> AgentStatus {
         self.fetch()
             .map_or(AgentStatus::NotDetected, |response| classify(&response))
+    }
+}
+
+impl AgentProbe for ReadyEndpointProbe {
+    fn probe(&self) -> AgentReport {
+        AgentReport::bare(self.probe_ready())
+    }
+}
+
+/// `mullion-host status --json` where there is one, `/ready` otherwise.
+/// Shares what it saw with the pairing tooling.
+pub struct HostStatusProbe {
+    locator: Locator,
+    ready: ReadyEndpointProbe,
+    observation: SharedObservation,
+    /// The in-flight update phase last seen, and since when.
+    phase_seen: Mutex<Option<(String, Instant)>>,
+}
+
+/// How long one in-flight update phase may stay unchanged before it counts
+/// as an update that died (Mullion's own `STALE_STATUS_SECONDS`). Until
+/// mullion-session-manager#3865 ships `updateStatus.stale`, `status --json`
+/// copies `.update-status.json`'s phase however old it is, so a killed
+/// self-update would otherwise read as "Updating…" (and fast polling)
+/// forever. A real update still running answers `update` with exit 12.
+pub const STALE_UPDATE_PHASE: Duration = Duration::from_secs(30 * 60);
+
+/// Tracks `phase` across probes; true once the same in-flight phase has been
+/// seen for [`STALE_UPDATE_PHASE`].
+fn phase_is_stale(seen: &mut Option<(String, Instant)>, phase: Option<&str>, now: Instant) -> bool {
+    let Some(phase) = phase else {
+        *seen = None;
+        return false;
+    };
+    match seen {
+        Some((last, since)) if last == phase => {
+            now.saturating_duration_since(*since) >= STALE_UPDATE_PHASE
+        }
+        _ => {
+            *seen = Some((phase.to_owned(), now));
+            false
+        }
+    }
+}
+
+impl HostStatusProbe {
+    pub fn new(
+        locator: Locator,
+        ready: ReadyEndpointProbe,
+        observation: SharedObservation,
+    ) -> Self {
+        Self {
+            locator,
+            ready,
+            observation,
+            phase_seen: Mutex::new(None),
+        }
+    }
+}
+
+impl AgentProbe for HostStatusProbe {
+    fn probe(&self) -> AgentReport {
+        let install = self.locator.find();
+        let report = install
+            .as_ref()
+            .and_then(|install| install.host_cli())
+            .map(|cli| cli.status());
+        let (agent, mullion_running) = match &report {
+            Some(Ok(StatusReport::Known(status))) => {
+                let mut agent = report_from_host_status(status);
+                let mut seen = self.phase_seen.lock().expect("phase mutex poisoned");
+                if phase_is_stale(&mut seen, agent.update_phase.as_deref(), Instant::now()) {
+                    // Back to normal polling, with "Update Mullion" offered again.
+                    agent.update_phase = None;
+                }
+                (agent, status.running)
+            }
+            Some(Ok(StatusReport::UnsupportedSchema(_))) => {
+                let running = self.ready.probe_ready() != AgentStatus::NotDetected;
+                let mut agent = AgentReport::bare(AgentStatus::UpdateMullion);
+                agent.version = install
+                    .as_ref()
+                    .and_then(|install| install.info.version.clone());
+                (agent, running)
+            }
+            // No mullion-host to ask, or it couldn't answer: /ready.
+            Some(Err(_)) | None => {
+                let ready = self.ready.probe_ready();
+                let running = ready != AgentStatus::NotDetected;
+                let installed = install.is_some() || self.locator.leftover() != Leftover::None;
+                let status = match (installed, ready) {
+                    (false, AgentStatus::NotDetected) => AgentStatus::NotInstalled,
+                    (true, AgentStatus::NotDetected) => AgentStatus::Stopped {
+                        added_to_server: false,
+                    },
+                    (_, ready) => ready,
+                };
+                let mut agent = AgentReport::bare(status);
+                agent.version = install
+                    .as_ref()
+                    .and_then(|install| install.info.version.clone());
+                (agent, running)
+            }
+        };
+        self.observation.set(Observation {
+            leftover: if install.is_none() {
+                self.locator.leftover()
+            } else {
+                Leftover::None
+            },
+            install,
+            report,
+            mullion_running,
+        });
+        agent
     }
 }
 
@@ -187,44 +511,68 @@ fn classify(response: &[u8]) -> AgentStatus {
     }
 }
 
-/// Probes every `interval` until `shutdown` is set, calling `on_change` with
-/// each status that differs from the previous one (the first probe always
-/// counts as a change). Sleeps in short steps so shutdown is prompt.
+/// Probes until `shutdown` is set, calling `on_change` with each report that
+/// differs from the previous one (the first probe always counts as a change).
+/// Waits `interval` between probes (less while Mullion updates itself, or
+/// at once when `nudge` is set). Sleeps in short steps so shutdown is prompt.
 fn run_probe_loop(
     probe: &dyn AgentProbe,
     shutdown: &AtomicBool,
+    nudge: &AtomicBool,
+    burst: &AtomicU8,
     interval: Duration,
-    mut on_change: impl FnMut(AgentStatus),
+    mut on_change: impl FnMut(&AgentReport),
 ) {
-    let mut last = None;
+    let mut last: Option<AgentReport> = None;
     while !shutdown.load(Ordering::SeqCst) {
-        let status = probe.probe();
-        if last != Some(status) {
-            last = Some(status);
-            on_change(status);
+        nudge.store(false, Ordering::SeqCst);
+        let report = probe.probe();
+        // Not fetch_update/try_update: renamed between toolchains. A
+        // concurrent refresh_burst() winning the race only restarts the burst.
+        let left = burst.load(Ordering::SeqCst);
+        let bursting = left > 0
+            && burst
+                .compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+        let wait = if bursting {
+            interval.min(BURST_INTERVAL)
+        } else if report.update_phase.is_some() {
+            interval.min(UPDATING_INTERVAL)
+        } else {
+            interval
+        };
+        if last.as_ref() != Some(&report) {
+            on_change(&report);
+            last = Some(report);
         }
         let mut slept = Duration::ZERO;
-        while slept < interval && !shutdown.load(Ordering::SeqCst) {
-            let step = SLEEP_STEP.min(interval - slept);
+        while slept < wait && !shutdown.load(Ordering::SeqCst) && !nudge.load(Ordering::SeqCst) {
+            let step = SLEEP_STEP.min(wait - slept);
             thread::sleep(step);
             slept += step;
         }
     }
 }
 
+type OnChange<R> = Box<dyn Fn(&AppHandle<R>, &AgentReport) + Send + Sync>;
+
 struct Inner<R: Runtime> {
     app: AppHandle<R>,
     item: MenuItem<R>,
     probe: Box<dyn AgentProbe>,
-    current: Mutex<AgentStatus>,
+    on_change: OnChange<R>,
+    current: Mutex<AgentReport>,
     shutdown: AtomicBool,
+    nudge: AtomicBool,
+    burst: AtomicU8,
     worker: Mutex<Option<JoinHandle<()>>>,
     blocking_shutdown: Mutex<()>,
 }
 
 /// Owns the background probe thread, the tray menu item it updates, and the
-/// latest status for the `agent_status` command. Shuts down like
-/// `TrayStatus`.
+/// latest report for the `agent_status` command. `on_change` updates the
+/// rest of the tray (icon, "Open dashboard", "Update Mullion"). Shuts down
+/// like `TrayStatus`.
 pub struct AgentStatusSource<R: Runtime = Wry>(Arc<Inner<R>>);
 
 impl<R: Runtime> Clone for AgentStatusSource<R> {
@@ -234,14 +582,23 @@ impl<R: Runtime> Clone for AgentStatusSource<R> {
 }
 
 impl<R: Runtime> AgentStatusSource<R> {
-    pub fn new(app: AppHandle<R>, item: MenuItem<R>, probe: Box<dyn AgentProbe>) -> Self {
-        let _ = item.set_text(AgentStatus::NotDetected.label());
+    pub fn new(
+        app: AppHandle<R>,
+        item: MenuItem<R>,
+        probe: Box<dyn AgentProbe>,
+        on_change: OnChange<R>,
+    ) -> Self {
+        let initial = AgentReport::bare(AgentStatus::NotDetected);
+        let _ = item.set_text(initial.label());
         Self(Arc::new(Inner {
             app,
             item,
             probe,
-            current: Mutex::new(AgentStatus::NotDetected),
+            on_change,
+            current: Mutex::new(initial),
             shutdown: AtomicBool::new(false),
+            nudge: AtomicBool::new(false),
+            burst: AtomicU8::new(0),
             worker: Mutex::new(None),
             blocking_shutdown: Mutex::new(()),
         }))
@@ -262,24 +619,43 @@ impl<R: Runtime> AgentStatusSource<R> {
             run_probe_loop(
                 source.0.probe.as_ref(),
                 &source.0.shutdown,
+                &source.0.nudge,
+                &source.0.burst,
                 PROBE_INTERVAL,
-                |status| source.set(status),
+                |report| source.set(report.clone()),
             )
         }));
     }
 
-    pub fn current(&self) -> AgentStatusView {
+    /// Probes again now (after starting an update).
+    pub fn refresh(&self) {
+        self.0.nudge.store(true, Ordering::SeqCst);
+    }
+
+    /// Probes now, then every couple of seconds for a little while (after a
+    /// pairing, while the agent's channel comes up).
+    pub fn refresh_burst(&self) {
+        self.0.burst.store(BURST_PROBES, Ordering::SeqCst);
+        self.refresh();
+    }
+
+    pub fn report(&self) -> AgentReport {
         self.0
             .current
             .lock()
             .expect("agent status mutex poisoned")
-            .view()
+            .clone()
     }
 
-    fn set(&self, status: AgentStatus) {
-        *self.0.current.lock().expect("agent status mutex poisoned") = status;
-        let _ = self.0.item.set_text(status.label());
-        let _ = self.0.app.emit(EVENT, status.view());
+    pub fn current(&self) -> AgentStatusView {
+        self.report().view()
+    }
+
+    fn set(&self, report: AgentReport) {
+        *self.0.current.lock().expect("agent status mutex poisoned") = report.clone();
+        let _ = self.0.item.set_text(report.label());
+        (self.0.on_change)(&self.0.app, &report);
+        let _ = self.0.app.emit(EVENT, report.view());
     }
 
     pub fn shutdown(&self) {
@@ -333,7 +709,7 @@ mod tests {
     }
 
     fn probe(response: Vec<u8>) -> AgentStatus {
-        ReadyEndpointProbe::new(serve_once(response)).probe()
+        ReadyEndpointProbe::new(serve_once(response)).probe_ready()
     }
 
     #[test]
@@ -394,7 +770,7 @@ mod tests {
             .unwrap();
         // The listener is dropped, so the port refuses.
         assert_eq!(
-            ReadyEndpointProbe::new(addr).probe(),
+            ReadyEndpointProbe::new(addr).probe_ready(),
             AgentStatus::NotDetected
         );
     }
@@ -415,7 +791,7 @@ mod tests {
         });
         let started = Instant::now();
         assert_eq!(
-            ReadyEndpointProbe::new(addr).probe(),
+            ReadyEndpointProbe::new(addr).probe_ready(),
             AgentStatus::NotDetected
         );
         assert!(started.elapsed() < Duration::from_millis(1500));
@@ -460,13 +836,253 @@ mod tests {
             AgentStatus::NotDetected.label(),
             "Mullion on this computer: not detected"
         );
-        let view = serde_json::to_value(AgentStatus::Running { sessions: 2 }.view()).unwrap();
+        let view =
+            serde_json::to_value(AgentReport::bare(AgentStatus::Running { sessions: 2 }).view())
+                .unwrap();
         assert_eq!(view["state"], "running");
         assert_eq!(view["sessions"], 2);
         assert_eq!(
             view["label"],
             "Mullion on this computer: running (2 sessions)"
         );
+        assert_eq!(view["has_dashboard"], false);
+        assert_eq!(view["can_update"], false);
+    }
+
+    fn host_status(json: &str) -> HostStatus {
+        match crate::mullion_install::parse_status(json) {
+            Some(StatusReport::Known(status)) => *status,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_documented_status_reads_as_connected_with_an_update() {
+        let report =
+            report_from_host_status(&host_status(crate::mullion_install::tests::README_STATUS));
+        assert_eq!(
+            report.status,
+            AgentStatus::Connected {
+                primary: Some("https://mullion.example.com".into()),
+                sessions: Some(2)
+            }
+        );
+        assert_eq!(
+            report.label(),
+            "Mullion on this computer: connected to https://mullion.example.com (2 sessions) · v1.2.3"
+        );
+        assert_eq!(
+            report.dashboard_url.as_deref(),
+            Some("https://mullion.example.com/")
+        );
+        assert_eq!(report.update_target.as_deref(), Some("1.3.0"));
+        assert_eq!(report.update_phase, None);
+        assert!(report.can_update);
+        assert_eq!(
+            report.update_menu_text().as_deref(),
+            Some("Update Mullion to 1.3.0")
+        );
+        // An update is pending, so the icon says so even though it's connected.
+        assert_eq!(report.attention(), AgentAttention::UpdateAvailable);
+        let view = serde_json::to_value(report.view()).unwrap();
+        assert_eq!(view["state"], "connected");
+        assert_eq!(view["primary"], "https://mullion.example.com");
+        assert_eq!(view["version"], "1.2.3");
+        assert_eq!(view["has_dashboard"], true);
+        assert_eq!(view["update_target"], "1.3.0");
+        // The URL itself never reaches the webview.
+        assert!(view.get("dashboard_url").is_none());
+    }
+
+    #[test]
+    fn every_status_shape_has_a_state() {
+        use crate::mullion_install::tests::{NOT_INSTALLED_STATUS, README_STATUS};
+        let edit = |from: &str, to: &str| host_status(&README_STATUS.replace(from, to));
+        let no_update = |status: HostStatus| HostStatus {
+            update: None,
+            ..status
+        };
+        assert_eq!(
+            report_from_host_status(&host_status(NOT_INSTALLED_STATUS)).status,
+            AgentStatus::NotInstalled
+        );
+        let stopped = report_from_host_status(&edit("\"running\": true", "\"running\": false"));
+        assert_eq!(
+            stopped.status,
+            AgentStatus::Stopped {
+                added_to_server: true
+            }
+        );
+        assert_eq!(stopped.attention(), AgentAttention::Disconnected);
+        let unpaired =
+            report_from_host_status(&no_update(edit("\"paired\": true", "\"paired\": false")));
+        assert_eq!(
+            unpaired.status,
+            AgentStatus::NotPaired { sessions: Some(2) }
+        );
+        assert_eq!(unpaired.attention(), AgentAttention::Quiet);
+        assert!(!unpaired.label().contains("paired"));
+        let backoff = report_from_host_status(&no_update(edit(
+            "\"state\": \"ready\"",
+            "\"state\": \"backoff\"",
+        )));
+        assert_eq!(
+            backoff.status,
+            AgentStatus::Disconnected {
+                primary: Some("https://mullion.example.com".into()),
+                sessions: Some(2),
+                channel: Some("backoff".into())
+            }
+        );
+        assert_eq!(backoff.attention(), AgentAttention::Disconnected);
+        let primary = report_from_host_status(&no_update(edit(
+            "\"role\": \"agent\"",
+            "\"role\": \"primary\"",
+        )));
+        assert_eq!(
+            primary.status,
+            AgentStatus::Primary {
+                running: true,
+                sessions: Some(2)
+            }
+        );
+        assert_eq!(primary.attention(), AgentAttention::Quiet);
+        let connected = report_from_host_status(&no_update(host_status(README_STATUS)));
+        assert_eq!(connected.attention(), AgentAttention::Connected);
+        let updating = report_from_host_status(&edit(
+            "\"updatePhase\": \"idle\"",
+            "\"updatePhase\": \"downloading\"",
+        ));
+        assert_eq!(updating.update_phase.as_deref(), Some("downloading"));
+        assert_eq!(
+            updating.update_menu_text().as_deref(),
+            Some("Updating Mullion (downloading)…")
+        );
+        // A non-http dashboard URL is never offered.
+        let odd = report_from_host_status(&edit(
+            "\"dashboardUrl\": \"https://mullion.example.com\"",
+            "\"dashboardUrl\": \"file:///etc/passwd\"",
+        ));
+        assert_eq!(odd.dashboard_url, None);
+    }
+
+    #[test]
+    fn an_update_phase_unchanged_for_30_minutes_is_stale() {
+        let start = Instant::now();
+        let mut seen = None;
+        assert!(!phase_is_stale(&mut seen, Some("downloading"), start));
+        assert!(!phase_is_stale(
+            &mut seen,
+            Some("downloading"),
+            start + STALE_UPDATE_PHASE - Duration::from_secs(1)
+        ));
+        assert!(phase_is_stale(
+            &mut seen,
+            Some("downloading"),
+            start + STALE_UPDATE_PHASE
+        ));
+        // A new phase is progress: its clock starts over.
+        let later = start + STALE_UPDATE_PHASE;
+        assert!(!phase_is_stale(&mut seen, Some("installing"), later));
+        assert!(!phase_is_stale(
+            &mut seen,
+            Some("installing"),
+            later + Duration::from_secs(60)
+        ));
+        // Idle resets it.
+        assert!(!phase_is_stale(&mut seen, None, later));
+        assert_eq!(seen, None);
+    }
+
+    #[test]
+    fn new_labels() {
+        assert_eq!(
+            AgentStatus::NotInstalled.label(),
+            "Mullion on this computer: not installed"
+        );
+        assert_eq!(
+            AgentStatus::UpdateMullion.label(),
+            "Mullion on this computer: update Mullion to show its status here"
+        );
+        assert_eq!(
+            AgentStatus::Disconnected {
+                primary: None,
+                sessions: None,
+                channel: None
+            }
+            .label(),
+            "Mullion on this computer: disconnected from its server"
+        );
+    }
+
+    #[cfg(unix)]
+    mod host_probe {
+        use super::*;
+        use crate::mullion_install::tests::{temp_dir, README_STATUS};
+
+        fn refused() -> ReadyEndpointProbe {
+            let addr = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            ReadyEndpointProbe::new(addr)
+        }
+
+        #[test]
+        fn uses_mullion_host_and_shares_what_it_saw() {
+            let home = temp_dir("probe");
+            let host = home.join("host.sh");
+            std::fs::write(&host, format!("cat <<'EOF'\n{README_STATUS}\nEOF\n")).unwrap();
+            std::fs::write(
+                home.join("install.json"),
+                format!(
+                    r#"{{"role":"agent","version":"1.2.3","hostCli":["sh","{}"]}}"#,
+                    host.display()
+                ),
+            )
+            .unwrap();
+            let observation = SharedObservation::default();
+            let probe = HostStatusProbe::new(
+                Locator::new(vec![home.clone()]),
+                refused(),
+                observation.clone(),
+            );
+            let report = probe.probe();
+            assert!(matches!(report.status, AgentStatus::Connected { .. }));
+            let seen = observation.get();
+            assert!(seen.mullion_running);
+            assert!(matches!(seen.report, Some(Ok(StatusReport::Known(_)))));
+
+            // An unknown schema: "update Mullion".
+            std::fs::write(
+                &host,
+                format!(
+                    "cat <<'EOF'\n{}\nEOF\n",
+                    README_STATUS.replace("\"schemaVersion\": 1", "\"schemaVersion\": 9")
+                ),
+            )
+            .unwrap();
+            let report = probe.probe();
+            assert_eq!(report.status, AgentStatus::UpdateMullion);
+            assert_eq!(report.version.as_deref(), Some("1.2.3"));
+
+            // An install from before mullion-host: falls back to /ready.
+            std::fs::write(
+                home.join("install.json"),
+                r#"{"role":"agent","version":"0.3.0"}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                probe.probe().status,
+                AgentStatus::Stopped {
+                    added_to_server: false
+                }
+            );
+            std::fs::remove_file(home.join("install.json")).unwrap();
+            assert_eq!(probe.probe().status, AgentStatus::NotInstalled);
+            assert_eq!(observation.get(), Observation::default());
+            let _ = std::fs::remove_dir_all(home);
+        }
     }
 
     struct Sequence {
@@ -474,11 +1090,11 @@ mod tests {
     }
 
     impl AgentProbe for Sequence {
-        fn probe(&self) -> AgentStatus {
-            match self.calls.fetch_add(1, Ordering::SeqCst) {
+        fn probe(&self) -> AgentReport {
+            AgentReport::bare(match self.calls.fetch_add(1, Ordering::SeqCst) {
                 0 | 1 => AgentStatus::NotDetected,
                 _ => AgentStatus::Running { sessions: 1 },
-            }
+            })
         }
     }
 
@@ -495,8 +1111,10 @@ mod tests {
                 run_probe_loop(
                     probe.as_ref(),
                     &shutdown,
+                    &AtomicBool::new(false),
+                    &AtomicU8::new(0),
                     Duration::from_millis(10),
-                    |status| changes.lock().unwrap().push(status),
+                    |report| changes.lock().unwrap().push(report.status.clone()),
                 )
             })
         };
@@ -531,8 +1149,87 @@ mod tests {
             flag.store(true, Ordering::SeqCst);
         });
         let started = Instant::now();
-        run_probe_loop(&probe, &shutdown, Duration::from_secs(60), |_| {});
+        run_probe_loop(
+            &probe,
+            &shutdown,
+            &AtomicBool::new(false),
+            &AtomicU8::new(0),
+            Duration::from_secs(60),
+            |_| {},
+        );
         assert!(started.elapsed() < Duration::from_secs(1));
         stopper.join().unwrap();
+    }
+
+    #[test]
+    fn a_burst_probes_quickly_then_returns_to_the_interval() {
+        let probe = Arc::new(Sequence {
+            calls: AtomicUsize::new(0),
+        });
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let burst = Arc::new(AtomicU8::new(3));
+        let worker = {
+            let (probe, shutdown, burst) = (probe.clone(), shutdown.clone(), burst.clone());
+            thread::spawn(move || {
+                // BURST_INTERVAL is 2 s; an hour-long interval shows the
+                // burst is what paces these probes.
+                run_probe_loop(
+                    probe.as_ref(),
+                    &shutdown,
+                    &AtomicBool::new(false),
+                    &burst,
+                    Duration::from_secs(3600),
+                    |_| {},
+                )
+            })
+        };
+        let started = Instant::now();
+        while probe.calls.load(Ordering::SeqCst) < 3 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Three probes in three bursts' time, then the long interval.
+        while burst.load(Ordering::SeqCst) > 0 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(2500));
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 4);
+        shutdown.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_nudge_probes_again_at_once() {
+        let probe = Arc::new(Sequence {
+            calls: AtomicUsize::new(0),
+        });
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let nudge = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let (probe, shutdown, nudge) = (probe.clone(), shutdown.clone(), nudge.clone());
+            thread::spawn(move || {
+                run_probe_loop(
+                    probe.as_ref(),
+                    &shutdown,
+                    &nudge,
+                    &AtomicU8::new(0),
+                    Duration::from_secs(60),
+                    |_| {},
+                )
+            })
+        };
+        let started = Instant::now();
+        while probe.calls.load(Ordering::SeqCst) < 1 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+        nudge.store(true, Ordering::SeqCst);
+        while probe.calls.load(Ordering::SeqCst) < 2 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+        shutdown.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
     }
 }

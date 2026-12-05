@@ -51,11 +51,45 @@ page can open a `mullion://` link. A link that isn't confirmed is dropped after
 link** in the window (the whole link, or the server URL and code).
 
 The code never leaves the Helper's memory: it isn't logged, shown, or stored,
-and the Helper never holds a machine credential itself. In this version
-confirming can't finish the job yet — it tells you to run the install command
-shown in Mullion instead; adding the computer directly from the Helper comes
-with a later release. The tray menu also shows whether Mullion is running on
-this computer (a probe of `http://127.0.0.1:3000/ready`).
+and the Helper never redeems it or holds a machine credential itself.
+**Confirm** hands it to Mullion's own tooling, on that program's **stdin only**
+(never its command line or environment):
+
+- **Mullion is installed** (its `install.json` names `mullion-host`): the
+  Helper runs `mullion-host pair <server> --json`. If this computer is already
+  added to a server, the window asks a second time before replacing it, and
+  only then passes `--force`.
+- **A previous installer run stopped part-way** (Mullion's `current` release
+  is there but `install.json` isn't yet, e.g. after a refused code): the
+  installer runs again into the same folder.
+- **Nothing is installed**: the Helper downloads Mullion's installer
+  (`mullion-install.sh` on macOS/Linux, `mullion-install.ps1` on Windows) from
+  the latest Mullion release at that moment — it is never bundled — and runs
+  it in JSON mode as an agent, pairing in the same run. Each installer step
+  shows in the window. Mullion's programs aren't code-signed yet, so macOS
+  Gatekeeper or Windows SmartScreen may ask before they first run.
+- **Mullion is installed but too old** to have `mullion-host` (or reports a
+  status `schemaVersion` this Helper doesn't know): the window says to update
+  Mullion first.
+
+A pairing that runs longer than 5 minutes is stopped (its process tree is
+killed). When it works, the window says so until you dismiss it.
+
+**Finding the install.** The Helper reads `install.json` from the first of:
+`mullionHome` in the Helper's own `mullion.json` (in its app data directory,
+e.g. `{"mullionHome": "~/srv/mullion"}`), for an install anywhere else; the
+default install root — `%LOCALAPPDATA%\Mullion` on Windows, `~/opt/mullion` on
+macOS/Linux, which is also where the Helper's own installer run puts Mullion;
+and on macOS/Linux, `~/opt/mullion-agent`.
+
+**Status.** Every minute (and right after pairing or starting an update) the Helper asks `mullion-host status --json` and
+shows the result in the tray menu and the window: not installed, not added to
+a server yet, connected to / disconnected from `<server>`, running sessions and
+the version. The tray icon turns red while Mullion is disconnected and amber
+while a Mullion update is available (whichever is more urgent next to the SSH
+bridge's own state). **Open dashboard** opens the dashboard URL Mullion
+reports, in the default browser. Without `mullion-host` the Helper falls back
+to a probe of `http://127.0.0.1:3000/ready`.
 
 Developer note: links only reach an installed build. On macOS that's the app
 in `/Applications` (LaunchServices registers it from there); on Windows, the
@@ -88,6 +122,13 @@ Executable Application and stages it under Tauri's target-triple sidecar
 name. It is an implementation detail, not a supported CLI or download.
 
 ## Updates and migration
+
+The tray's **Updates** menu and the window's Updates section show both
+update pipelines, which stay separate: Mullion Helper's own (below) and
+Mullion's, which **Update Mullion** starts with `mullion-host update --json`
+(Mullion's own self-update; the window follows its progress). An update
+phase that hasn't changed for 30 minutes is treated as an interrupted
+update, and **Update Mullion** is offered again.
 
 Background startup does not create a settings webview. The native app checks
 for signed whole-app updates after startup and every 24 hours, even while the
