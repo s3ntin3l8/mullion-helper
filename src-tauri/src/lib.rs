@@ -2,7 +2,9 @@ mod agent_status;
 mod agent_tooling;
 mod autostart_rename;
 mod child_run;
+mod connection_settings;
 mod headless_process;
+mod host_operations;
 mod host_pairing;
 mod link_delivery;
 mod main_window;
@@ -16,6 +18,8 @@ mod updates;
 
 use agent_status::{AgentReport, AgentStatusSource, AgentStatusView, ReadyEndpointProbe};
 use agent_tooling::DeferredTooling;
+use connection_settings::ServerChangeConfirmations;
+use host_operations::{HostOperations, Operation, OperationView};
 use host_pairing::{HostPairing, HostPairingView, PairingEvent};
 use main_window::MainWindow;
 use mullion_install::{
@@ -140,9 +144,15 @@ async fn confirm_host_pairing(
     replace_existing: bool,
     pairing: tauri::State<'_, HostPairing>,
 ) -> Result<HostPairingView, String> {
+    // Adding this computer restarts (or installs) Mullion: not while another
+    // operation does.
+    let guard = app
+        .state::<HostOperations>()
+        .begin(Operation::AddToServer)?;
     // The tooling can run an installer; keep it off the main thread.
     let pairing = pairing.inner().clone();
     let result = run_blocking(move || pairing.confirm(generation, replace_existing)).await;
+    drop(guard);
     if let Some(source) = app.try_state::<AgentStatusSource>() {
         // A pairing restarts the agent: follow its channel coming up.
         source.refresh_burst();
@@ -172,6 +182,18 @@ async fn update_mullion(app: tauri::AppHandle) -> Result<UpdateStarted, String> 
 }
 
 async fn start_mullion_update(app: tauri::AppHandle) -> Result<UpdateStarted, String> {
+    // Held while `update` starts it; after that, `update_phase` keeps
+    // refresh and save waiting.
+    let guard = app
+        .state::<HostOperations>()
+        .begin(Operation::MullionUpdate);
+    let guard = match guard {
+        Ok(guard) => guard,
+        Err(error) => {
+            log::info!("not updating Mullion: another operation is running");
+            return Err(error);
+        }
+    };
     let locator = app
         .try_state::<Locator>()
         .ok_or("Mullion is still starting.")?
@@ -187,6 +209,7 @@ async fn start_mullion_update(app: tauri::AppHandle) -> Result<UpdateStarted, St
         cli.update()
     })
     .await;
+    drop(guard);
     match &result {
         Ok(_) => log::info!("started updating Mullion"),
         Err(error) => log::warn!("updating Mullion failed: {error}"),
@@ -246,15 +269,33 @@ fn wrapper_refresh_status(refresh: tauri::State<'_, WrapperRefresh>) -> RefreshV
 /// `wrapper-refresh`.
 #[tauri::command]
 async fn refresh_server_wrapper(app: tauri::AppHandle) -> Result<RefreshView, String> {
-    Ok(start_wrapper_refresh(app).await)
+    start_wrapper_refresh(app).await
 }
 
-async fn start_wrapper_refresh(app: tauri::AppHandle) -> RefreshView {
-    let refresh = app.state::<WrapperRefresh>().inner().clone();
-    if !refresh.begin() {
-        // Already running: its outcome follows in the event.
-        return refresh.view();
+/// Refresh and save restart Mullion: not while it updates itself, while a
+/// pairing is redeemed, or while another operation runs.
+fn begin_restarting_operation(
+    app: &tauri::AppHandle,
+    operation: Operation,
+) -> Result<host_operations::OperationGuard, String> {
+    if let Some(source) = app.try_state::<AgentStatusSource>() {
+        let redeeming = matches!(
+            app.state::<HostPairing>().view(),
+            HostPairingView::Redeeming { .. }
+        );
+        host_operations::refuse_while_mullion_busy(&source.report(), redeeming)?;
     }
+    app.state::<HostOperations>().begin(operation)
+}
+
+async fn start_wrapper_refresh(app: tauri::AppHandle) -> Result<RefreshView, String> {
+    let guard =
+        begin_restarting_operation(&app, Operation::WrapperRefresh).inspect_err(|error| {
+            log::info!("not refreshing the Mullion Server wrapper: {error}");
+        })?;
+    let refresh = app.state::<WrapperRefresh>().inner().clone();
+    // The guard makes this the only refresh.
+    refresh.begin();
     let _ = app.emit(server_wrapper::REFRESH_EVENT, RefreshView::Running);
     let cli = locate_host_cli(&app);
     let result = run_blocking(move || cli?()?.wrapper_refresh()).await;
@@ -267,12 +308,20 @@ async fn start_wrapper_refresh(app: tauri::AppHandle) -> RefreshView {
         Err(error) => log::warn!("refreshing the Mullion Server wrapper failed: {error}"),
     }
     let view = refresh.finish(&result);
+    drop(guard);
     let _ = app.emit(server_wrapper::REFRESH_EVENT, &view);
     if let Some(source) = app.try_state::<AgentStatusSource>() {
         // The server restarted: follow it coming back.
         source.refresh_burst();
     }
-    view
+    Ok(view)
+}
+
+/// The Mullion operation in flight, if any (the window disables its
+/// buttons; `host-operation` follows it).
+#[tauri::command]
+fn host_operation(ops: tauri::State<'_, HostOperations>) -> OperationView {
+    ops.view()
 }
 
 /// The agent's connection settings as `agent configure --json` reports
@@ -284,14 +333,25 @@ async fn get_connection_settings(app: tauri::AppHandle) -> Result<Configured, St
 }
 
 /// Changes the agent's connection settings through `agent configure`, the
-/// one writer of its `.env`. The window sends only what the user changed.
+/// one writer of its `.env`. The window sends only what the user changed;
+/// Rust validates it, and passes `--force` only for a server change the
+/// user confirmed (see `connection_settings`).
 #[tauri::command]
 async fn save_connection_settings(
     app: tauri::AppHandle,
     changes: ConnectionChanges,
 ) -> Result<Configured, String> {
+    changes.validate()?;
+    let guard = begin_restarting_operation(&app, Operation::ConnectionSettings)?;
     let cli = locate_host_cli(&app);
-    let result = run_blocking(move || cli?()?.agent_configure(&changes)).await;
+    let handle = app.clone();
+    let result = run_blocking(move || {
+        handle
+            .state::<ServerChangeConfirmations>()
+            .save(changes, |changes| cli?()?.agent_configure(changes))
+    })
+    .await;
+    drop(guard);
     match &result {
         Ok(Configured::Ok {
             changed, restarted, ..
@@ -322,13 +382,26 @@ struct FullDiskAccessMenu {
 /// Where the submenu goes: under "Open dashboard".
 const FULL_DISK_ACCESS_MENU_POSITION: usize = 3;
 
+/// "Refresh server wrapper" can be clicked: Mullion would run it, and
+/// neither an update nor another operation is in flight.
+fn wrapper_refresh_enabled(report: &AgentReport, busy: Option<Operation>) -> bool {
+    report
+        .full_disk_access
+        .as_ref()
+        .is_some_and(|line| line.can_refresh)
+        && report.update_phase.is_none()
+        && busy.is_none()
+}
+
 impl FullDiskAccessMenu {
-    fn update(&self, report: &AgentReport) {
+    fn update(&self, report: &AgentReport, busy: Option<Operation>) {
         let mut shown = self.shown.lock().expect("menu mutex poisoned");
         match &report.full_disk_access {
             Some(line) => {
                 let _ = self.submenu.set_text(&line.label);
-                let _ = self.refresh.set_enabled(line.can_refresh);
+                let _ = self
+                    .refresh
+                    .set_enabled(wrapper_refresh_enabled(report, busy));
                 if !*shown {
                     *shown = self
                         .menu
@@ -391,7 +464,8 @@ fn on_agent_report(app: &tauri::AppHandle, report: &AgentReport) {
         let _ = menu.mullion.set_enabled(enabled);
     }
     if let Some(menu) = app.try_state::<FullDiskAccessMenu>() {
-        menu.update(report);
+        let busy = app.state::<HostOperations>().current();
+        menu.update(report, busy);
     }
 }
 
@@ -610,6 +684,8 @@ pub fn run() {
         .manage(host_pairing(Arc::clone(&app_handle), tooling))
         .manage(Updates::default())
         .manage(WrapperRefresh::default())
+        .manage(HostOperations::default())
+        .manage(ServerChangeConfirmations::default())
         // First in the chain: this is the app's only logging facility, and
         // registering it early means every plugin/setup step after this one
         // can log through it too.
@@ -676,7 +752,8 @@ pub fn run() {
             wrapper_refresh_status,
             refresh_server_wrapper,
             get_connection_settings,
-            save_connection_settings
+            save_connection_settings,
+            host_operation
         ])
         .on_window_event(|window, event| {
             if window.label() != "main" {
@@ -834,6 +911,19 @@ pub fn run() {
                 refresh: refresh_wrapper_item,
                 shown: Mutex::new(false),
             });
+            let operations_app = app.handle().clone();
+            app.state::<HostOperations>()
+                .on_change(Box::new(move |view: OperationView| {
+                    // The tray's refresh item and the window follow every
+                    // start and end.
+                    if let (Some(menu), Some(source)) = (
+                        operations_app.try_state::<FullDiskAccessMenu>(),
+                        operations_app.try_state::<AgentStatusSource>(),
+                    ) {
+                        menu.update(&source.report(), view.running);
+                    }
+                    let _ = operations_app.emit(host_operations::EVENT, view);
+                }));
             let tray_status =
                 tray_status::TrayStatus::new(app.handle().clone(), status_item, &initial_status);
             app.manage(DashboardItem(open_dashboard_item.clone()));
@@ -894,7 +984,11 @@ pub fn run() {
                         // The window shows the progress and the outcome.
                         show_main(app);
                         let app = app.clone();
-                        tauri::async_runtime::spawn(start_wrapper_refresh(app));
+                        tauri::async_runtime::spawn(async move {
+                            // A refusal is logged; the item is disabled
+                            // while anything else runs.
+                            let _ = start_wrapper_refresh(app).await;
+                        });
                     }
                     "toggle" => {
                         let supervisor = app.state::<Supervisor>();
@@ -1222,6 +1316,32 @@ mod tests {
             mullion_update_menu(&report),
             ("Updating Mullion (downloading)…".into(), false)
         );
+    }
+
+    #[test]
+    fn the_refresh_item_waits_for_updates_and_other_operations() {
+        let mut report = AgentReport::bare(agent_status::AgentStatus::NotDetected);
+        assert!(!wrapper_refresh_enabled(&report, None));
+        report.full_disk_access = Some(server_wrapper::FullDiskAccess {
+            label: "Full Disk Access: Mullion Server".into(),
+            path: None,
+            needs_attention: false,
+            can_refresh: true,
+        });
+        assert!(wrapper_refresh_enabled(&report, None));
+        for busy in [
+            Operation::WrapperRefresh,
+            Operation::ConnectionSettings,
+            Operation::AddToServer,
+            Operation::MullionUpdate,
+        ] {
+            assert!(!wrapper_refresh_enabled(&report, Some(busy)), "{busy:?}");
+        }
+        report.update_phase = Some("installing".into());
+        assert!(!wrapper_refresh_enabled(&report, None));
+        report.update_phase = None;
+        report.full_disk_access.as_mut().unwrap().can_refresh = false;
+        assert!(!wrapper_refresh_enabled(&report, None));
     }
 
     #[test]

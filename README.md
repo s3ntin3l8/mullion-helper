@@ -126,12 +126,22 @@ server URL, the name the server shows, and the project folders, through
 `mullion-host agent configure --json` (Mullion 0.3.75 or later; an older
 Mullion says to update it). It is the one writer of the agent's settings: the
 tray never edits Mullion's `.env`. Only the values you changed are sent, and
-Mullion restarts with them. Changing the server URL of a computer that is
-already added to a server asks a second time (it has to be added to the new
-server again) before passing `--force`. Project folders set from the
+Mullion restarts with them. The tray checks every value the way Mullion
+does (an http(s) server URL with no credentials, query or fragment; a name of
+at most 100 characters; absolute project folders) before running anything.
+Changing the server URL of a computer that is already added to a server asks
+a second time (it has to be added to the new server again): the tray passes
+`--force` only with the one-time confirmation it issued for that exact URL,
+never because the window asked for it. Project folders set from the
 server's **Settings → Hosts** are shown read-only and never written back.
 None of these values is a secret; one that ever is would go to `mullion-host`
 on stdin, like the pairing code.
+
+**One Mullion operation at a time.** Refreshing the server wrapper, saving
+the connection settings, adding this computer to a server and starting a
+Mullion update each restart Mullion, so each waits while another runs; refresh
+and save also wait while a Mullion update is in progress. The tray menu and
+the window disable those buttons meanwhile.
 
 Developer note: links only reach an installed build. On macOS that's the app
 in `/Applications` (LaunchServices registers it from there); on Windows, the

@@ -1,8 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FullDiskAccess } from "./FullDiskAccess";
-import type { AgentStatus, WrapperRefreshView } from "./types";
+import type { AgentStatus, HostOperationView, WrapperRefreshView } from "./types";
 
 const PATH = "/Users/me/opt/mullion/Mullion Server.app";
 
@@ -13,6 +13,7 @@ const { mockApi } = vi.hoisted(() => ({
     wrapperRefreshStatus: vi.fn(async (): Promise<WrapperRefreshView> => ({ state: "idle" })),
     refreshServerWrapper: vi.fn(async (): Promise<WrapperRefreshView> => ({ state: "idle" })),
     openFullDiskAccess: vi.fn(async (): Promise<void> => undefined),
+    hostOperation: vi.fn(async (): Promise<HostOperationView> => ({ running: null })),
   },
 }));
 vi.mock("./api", () => ({ api: mockApi }));
@@ -71,6 +72,25 @@ describe("FullDiskAccess", () => {
     expect(await screen.findByText("Mullion Server is up to date; the server was restarted.")).toBeInTheDocument();
     act(() => listeners.get("wrapper-refresh")?.({ payload: { state: "failed", error: "Mullion Server.app couldn't be built or signed." } }));
     expect(await screen.findByRole("alert")).toHaveTextContent("couldn't be built or signed");
+  });
+
+  it("disables refresh while another Mullion operation runs, following the shared state", async () => {
+    mockApi.isDesktop = true;
+    mockApi.agentStatus.mockResolvedValueOnce(agent({ label: "Full Disk Access: Mullion Server", path: PATH, needs_attention: false, can_refresh: true }));
+    mockApi.hostOperation.mockResolvedValueOnce({ running: "add_to_server" });
+    render(<FullDiskAccess busy={false} run={run} />);
+    const button = await screen.findByRole("button", { name: "Refresh server wrapper" });
+    await waitFor(() => expect(button).toBeDisabled());
+    act(() => listeners.get("host-operation")?.({ payload: { running: null } }));
+    await waitFor(() => expect(button).toBeEnabled());
+    act(() => listeners.get("host-operation")?.({ payload: { running: "mullion_update" } }));
+    await waitFor(() => expect(button).toBeDisabled());
+  });
+
+  it("disables refresh while Mullion updates itself", async () => {
+    mockApi.agentStatus.mockResolvedValueOnce({ ...agent({ label: "Full Disk Access: Mullion Server", path: PATH, needs_attention: false, can_refresh: true }), update_phase: "downloading" });
+    render(<FullDiskAccess busy={false} run={run} />);
+    expect(await screen.findByRole("button", { name: "Refresh server wrapper" })).toBeDisabled();
   });
 
   it("offers no refresh when the server doesn't run the wrapper", async () => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { subscribeWithSnapshot } from "./subscriptions";
+import { useHostOperation } from "./hostOperation";
 import { changesFrom, formFrom, type ConnectionForm } from "./connectionChanges";
 import type { AgentStatus, EffectiveConnection } from "./types";
 
@@ -17,14 +18,15 @@ interface Props {
 }
 
 export const UPDATE_MULLION_COPY = "Update Mullion to use this.";
-export const CONFIRM_SERVER_COPY = "This computer is added to its current server, and that doesn't carry over to another one. After changing the server URL, add this computer to the new server again.";
 
 export function ConnectionSettings({ busy, run }: Props) {
   const [agent, setAgent] = useState<AgentStatus | null>(null);
   const [effective, setEffective] = useState<EffectiveConnection | null>(null);
   const [form, setForm] = useState<ConnectionForm>({ primaryUrl: "", name: "", projectsRoots: "" });
   const [unsupported, setUnsupported] = useState(false);
-  const [confirmServer, setConfirmServer] = useState(false);
+  // Rust's confirmation for a server change, and what it means.
+  const [confirmServer, setConfirmServer] = useState<{ confirmation: number; message: string } | null>(null);
+  const operation = useHostOperation();
   const [message, setMessage] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   useEffect(() => subscribeWithSnapshot<AgentStatus>(
@@ -47,16 +49,16 @@ export function ConnectionSettings({ busy, run }: Props) {
     });
   }
 
-  async function save(force: boolean) {
+  async function save(confirmation?: number) {
     if (!effective) return;
     const changes = changesFrom(form, effective);
     setMessage(null); setWarning(null);
     if (Object.keys(changes).length === 0) { setMessage("Nothing changed."); return; }
     await run(async () => {
-      const result = await api.saveConnectionSettings(force ? { ...changes, force: true } : changes);
-      if (result.result === "primary_change_refused") { setConfirmServer(true); return; }
+      const result = await api.saveConnectionSettings(confirmation === undefined ? changes : { ...changes, confirmation });
+      if (result.result === "needs_confirmation") { setConfirmServer({ confirmation: result.confirmation, message: result.message }); return; }
+      setConfirmServer(null);
       if (result.result === "update_mullion") { setUnsupported(true); return; }
-      setConfirmServer(false);
       if (result.effective) { setEffective(result.effective); setForm(formFrom(result.effective)); }
       setMessage(result.changed.length === 0 ? "Nothing changed." : result.restarted ? "Saved. Mullion restarted with the new settings." : "Saved.");
       if (result.warning) setWarning(result.warning);
@@ -64,19 +66,21 @@ export function ConnectionSettings({ busy, run }: Props) {
   }
 
   const override = effective?.projectsRootsSource === "override";
+  // Rust refuses a save while another Mullion operation or an update runs.
+  const blocked = busy || operation !== null || !!agent.update_phase;
   return <section className="panel connection-settings">
     <details className="repair" onToggle={(event) => { if (event.currentTarget.open && !effective && !unsupported) void load(); }}>
       <summary>Advanced connection settings</summary>
       {unsupported
         ? <p className="hint">{UPDATE_MULLION_COPY}</p>
         : effective && <div className="payload-form">
-          <label>Server URL<input value={form.primaryUrl} onChange={(event) => { setConfirmServer(false); setForm({ ...form, primaryUrl: event.target.value }); }} placeholder="https://mullion.example.com" /></label>
+          <label>Server URL<input value={form.primaryUrl} onChange={(event) => { setConfirmServer(null); setForm({ ...form, primaryUrl: event.target.value }); }} placeholder="https://mullion.example.com" /></label>
           <label>Name on the server<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="This computer's hostname" /></label>
           <label>Project folders<input value={form.projectsRoots} readOnly={override} onChange={(event) => setForm({ ...form, projectsRoots: event.target.value })} placeholder="~/projects" /></label>
           <p className="hint">{override ? "Set from the server's Settings → Hosts; change them there." : "Comma-separated absolute paths (or starting with ~/)."}</p>
           {confirmServer
-            ? <div className="host-pairing-actions confirm-replace"><p>{CONFIRM_SERVER_COPY}</p><button type="button" className="button-danger" disabled={busy} onClick={() => void save(true)}>Change server anyway</button><button type="button" className="link" disabled={busy} onClick={() => setConfirmServer(false)}>Cancel</button></div>
-            : <button type="button" disabled={busy} onClick={() => void save(false)}>Save and restart Mullion</button>}
+            ? <div className="host-pairing-actions confirm-replace"><p>{confirmServer.message}</p><button type="button" className="button-danger" disabled={blocked} onClick={() => void save(confirmServer.confirmation)}>Change server anyway</button><button type="button" className="link" disabled={busy} onClick={() => setConfirmServer(null)}>Cancel</button></div>
+            : <button type="button" disabled={blocked} onClick={() => void save()}>Save and restart Mullion</button>}
           {message && <p className="notice" role="status">{message}</p>}
           {warning && <p className="agent-warning">{warning}</p>}
         </div>}

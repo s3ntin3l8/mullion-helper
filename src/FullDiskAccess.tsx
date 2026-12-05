@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { subscribeWithSnapshot } from "./subscriptions";
+import { useHostOperation } from "./hostOperation";
 import type { AgentStatus, FullDiskAccess as Line, WrapperRefreshView } from "./types";
 
 // macOS: the Mullion server runs as "Mullion Server" (an app wrapper Mullion
@@ -46,6 +47,7 @@ function RefreshOutcome({ refresh, path }: { refresh: WrapperRefreshView; path: 
 export function FullDiskAccess({ busy, run }: Props) {
   const [agent, setAgent] = useState<AgentStatus | null>(null);
   const [refresh, setRefresh] = useState<WrapperRefreshView>({ state: "idle" });
+  const operation = useHostOperation();
   useEffect(() => subscribeWithSnapshot<AgentStatus>(
     (receive) => api.isDesktop ? listen<AgentStatus>("agent-status", (event) => receive(event.payload)) : Promise.resolve(() => {}),
     api.agentStatus,
@@ -64,6 +66,8 @@ export function FullDiskAccess({ busy, run }: Props) {
   if (!line) return null;
   const path = line.path ?? BUNDLE_NAME;
   const running = refresh.state === "running";
+  // Rust refuses a refresh while another Mullion operation or an update runs.
+  const blocked = operation !== null || !!agent?.update_phase;
   const extra = hint(line);
   return <section className="panel full-disk-access" aria-label="Full Disk Access">
     <span className="eyebrow">macOS privacy</span>
@@ -73,7 +77,7 @@ export function FullDiskAccess({ busy, run }: Props) {
     {extra && <p className="hint">{extra}</p>}
     <div className="host-pairing-actions">
       <button type="button" className="secondary" onClick={() => void run(api.openFullDiskAccess)}>Open Full Disk Access settings</button>
-      {line.can_refresh && <button type="button" disabled={busy || running} onClick={() => void run(async () => { setRefresh(await api.refreshServerWrapper()); })}>{running ? "Refreshing…" : "Refresh server wrapper"}</button>}
+      {line.can_refresh && <button type="button" disabled={busy || running || blocked} onClick={() => void run(async () => { setRefresh(await api.refreshServerWrapper()); })}>{running ? "Refreshing…" : "Refresh server wrapper"}</button>}
     </div>
     <RefreshOutcome refresh={refresh} path={path} />
   </section>;

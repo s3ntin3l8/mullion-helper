@@ -43,7 +43,14 @@ export type WrapperRefreshView =
 export interface EffectiveConnection { primaryUrl: string | null; name: string | null; projectsRoots: string[]; projectsRootsSource: string; }
 export type Configured =
   | { result: "ok"; changed: string[]; restarted: boolean; effective: EffectiveConnection | null; warning?: string }
-  | { result: "primary_change_refused" }
+  // A new server URL for a computer added to a server: show `message`, and
+  // only if the user confirms, save again with Rust's `confirmation`.
+  | { result: "needs_confirmation"; confirmation: number; message: string }
   | { result: "update_mullion" };
-// Only what the user changed; an empty string clears a value.
-export interface ConnectionChanges { primaryUrl?: string; name?: string; projectsRoots?: string; force?: boolean; }
+// Only what the user changed; an empty string clears a value. There is no
+// `force`: Rust passes it only for a `confirmation` it issued.
+export interface ConnectionChanges { primaryUrl?: string; name?: string; projectsRoots?: string; confirmation?: number; }
+// The one Mullion operation in flight (refresh, settings save, adding this
+// computer, starting an update); the others wait for it.
+export type HostOperation = "wrapper_refresh" | "connection_settings" | "add_to_server" | "mullion_update";
+export interface HostOperationView { running: HostOperation | null; }

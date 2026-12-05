@@ -384,21 +384,129 @@ pub struct WrapperRefreshed {
 /// The connection settings `agent configure` changes. `None` leaves a value
 /// as it is; `Some("")` clears it (the name and the roots). None of these is
 /// a secret, so they go in argv; a field that ever is one must go to the
-/// child on stdin instead, like `pair`'s code.
+/// child on stdin instead, like `pair`'s code. Rust validates every value
+/// ([`Self::validate`]) before anything is spawned.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectionChanges {
     pub primary_url: Option<String>,
     pub name: Option<String>,
     /// The `.env`'s comma-separated form.
     pub projects_roots: Option<String>,
-    /// The user's explicit second confirmation for a new server URL on an
-    /// agent that is added to a server (`--force`).
-    #[serde(default)]
+    /// The confirmation Rust issued when it asked the user to confirm this
+    /// server URL change (`connection_settings`); only that turns on
+    /// `force`.
+    pub confirmation: Option<u64>,
+    /// `--force`. Never read from the window: set by Rust once a
+    /// `confirmation` it issued checks out.
+    #[serde(skip)]
     pub force: bool,
 }
 
+/// The longest name Mullion accepts (`NAME_MAX` in its configure.ts).
+const NAME_MAX: usize = 100;
+
+/// Why a value would not read back from the agent's `.env` as written (the
+/// same refusals as `envValueProblem` in Mullion's configure.ts), if it
+/// wouldn't.
+fn env_value_problem(value: &str) -> Option<&'static str> {
+    if value.chars().any(char::is_control) {
+        return Some("contains a line break or control character");
+    }
+    if value.contains('#') {
+        return Some("contains '#'");
+    }
+    if value != value.trim() {
+        return Some("starts or ends with whitespace");
+    }
+    let quote = |c: char| matches!(c, '"' | '\'' | '`');
+    if value.starts_with(quote) || value.ends_with(quote) {
+        return Some("starts or ends with a quote");
+    }
+    if !cfg!(windows) && value.contains('\\') {
+        return Some("contains a backslash");
+    }
+    None
+}
+
+/// An http(s) base URL with no credentials, query or fragment; a path
+/// prefix is allowed (Mullion's `normalizePrimaryBase`).
+fn primary_url_problem(url: &str) -> Option<&'static str> {
+    const PROBLEM: &str = "The server URL must be an http(s) address (like https://mullion.example.com), with no user name, password, query or fragment.";
+    if env_value_problem(url).is_some() {
+        return Some(PROBLEM);
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return Some(PROBLEM);
+    };
+    let fine = matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|host| !host.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        // `url` drops an empty `?`/`#`; the text still carries them.
+        && !url.contains('?');
+    (!fine).then_some(PROBLEM)
+}
+
+/// A root the agent can use: absolute, or under the home directory.
+fn absolute_root(root: &str) -> bool {
+    if root == "~" || root.starts_with("~/") || root.starts_with('/') {
+        return true;
+    }
+    cfg!(windows) && {
+        let bytes = root.as_bytes();
+        root.starts_with("\\\\")
+            || (bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/'))
+    }
+}
+
 impl ConnectionChanges {
+    /// Nothing to change: `agent configure` only reports the values.
+    pub fn is_empty(&self) -> bool {
+        self.primary_url.is_none() && self.name.is_none() && self.projects_roots.is_none()
+    }
+
+    /// Every value as Mullion would accept it, checked here before anything
+    /// is spawned (the window is not trusted to have done it).
+    pub fn validate(&self) -> Result<(), String> {
+        if (self.force || self.confirmation.is_some()) && self.primary_url.is_none() {
+            return Err("Only a new server URL needs confirming.".into());
+        }
+        if let Some(problem) = self.primary_url.as_deref().and_then(primary_url_problem) {
+            return Err(problem.into());
+        }
+        if let Some(name) = &self.name {
+            if let Some(problem) = env_value_problem(name) {
+                return Err(format!("The name {problem}."));
+            }
+            if name.chars().count() > NAME_MAX {
+                return Err(format!("The name is longer than {NAME_MAX} characters."));
+            }
+        }
+        if let Some(roots) = &self.projects_roots {
+            for root in roots
+                .split(',')
+                .map(str::trim)
+                .filter(|root| !root.is_empty())
+            {
+                if let Some(problem) = env_value_problem(root) {
+                    return Err(format!("A project folder {problem}."));
+                }
+                if !absolute_root(root) {
+                    return Err(
+                        "Every project folder must be an absolute path (or start with ~/).".into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn args(&self) -> Vec<&str> {
         let mut args = vec!["agent", "configure", "--json"];
         // `--flag value` as two tokens: mullion-host has no `--flag=value`.
@@ -442,9 +550,13 @@ pub enum Configured {
         #[serde(skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
-    /// A new server URL on an agent that is added to a server (exit 15):
-    /// the window asks again before sending `force`.
+    /// A new server URL on an agent that is added to a server (exit 15).
+    /// Never sent to the window as is: `connection_settings` turns it into
+    /// [`Configured::NeedsConfirmation`].
     PrimaryChangeRefused,
+    /// The window must show `message` and, only if the user confirms, send
+    /// the change again with `confirmation`.
+    NeedsConfirmation { confirmation: u64, message: String },
     /// This Mullion has no `agent configure` (before 0.3.75).
     UpdateMullion,
 }
@@ -708,9 +820,10 @@ impl HostCli {
     /// settings: the Helper never edits its `.env`. With no change it only
     /// reports the values the agent runs with.
     pub fn agent_configure(&self, changes: &ConnectionChanges) -> Result<Configured, String> {
+        changes.validate()?;
         let args = changes.args();
         let run = self.run_json(&args, CONFIGURE_DEADLINE)?;
-        configure_outcome(&run, changes == &ConnectionChanges::default())
+        configure_outcome(&run, changes.is_empty())
     }
 }
 
@@ -1175,6 +1288,7 @@ pub(crate) mod tests {
             primary_url: Some("https://m.example.com".into()),
             name: Some(String::new()),
             projects_roots: None,
+            confirmation: None,
             force: true,
         };
         assert_eq!(
@@ -1190,11 +1304,101 @@ pub(crate) mod tests {
                 "--force"
             ]
         );
-        // The window's JSON: camelCase, force optional.
+        // The window's JSON: camelCase. It can't say `force` (or anything
+        // else this struct doesn't name).
         let parsed: ConnectionChanges =
-            serde_json::from_str(r#"{"projectsRoots":"~/a,~/b"}"#).unwrap();
+            serde_json::from_str(r#"{"projectsRoots":"~/a,~/b","confirmation":3}"#).unwrap();
         assert_eq!(parsed.projects_roots.as_deref(), Some("~/a,~/b"));
+        assert_eq!(parsed.confirmation, Some(3));
         assert!(!parsed.force);
+        for smuggled in [
+            r#"{"force":true}"#,
+            r#"{"primaryUrl":"https://m","extra":1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ConnectionChanges>(smuggled).is_err(),
+                "{smuggled}"
+            );
+        }
+    }
+
+    #[test]
+    fn connection_values_are_validated_like_mullion_does() {
+        let url = |url: &str| ConnectionChanges {
+            primary_url: Some(url.into()),
+            ..Default::default()
+        };
+        for good in [
+            "https://mullion.example.com",
+            "http://10.0.0.5:3000",
+            "https://example.com/mullion/",
+        ] {
+            assert_eq!(url(good).validate(), Ok(()), "{good}");
+        }
+        for bad in [
+            "",
+            "mullion.example.com",
+            "ftp://example.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:pass@example.com",
+            "https://user@example.com",
+            "https://example.com/?x=1",
+            "https://example.com/?",
+            "https://example.com/#frag",
+            " https://example.com",
+            "https://example.com\n",
+        ] {
+            assert!(url(bad).validate().is_err(), "{bad:?}");
+        }
+
+        let name = |name: &str| ConnectionChanges {
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        for good in ["", "Studio Mac", "Björn's Mac", &"x".repeat(NAME_MAX)] {
+            assert_eq!(name(good).validate(), Ok(()), "{good}");
+        }
+        for bad in [
+            &"x".repeat(NAME_MAX + 1),
+            "Mac # 2",
+            " Mac",
+            "Mac ",
+            "\"Mac\"",
+            "'Mac",
+            "Mac`",
+            "Mac\nOther",
+            "Mac\tOther",
+        ] {
+            assert!(name(bad).validate().is_err(), "{bad:?}");
+        }
+
+        let roots = |roots: &str| ConnectionChanges {
+            projects_roots: Some(roots.into()),
+            ..Default::default()
+        };
+        for good in ["", "~/projects", "~", "/srv/code, ~/a", " ~/a , ~/b ,"] {
+            assert_eq!(roots(good).validate(), Ok(()), "{good}");
+        }
+        for bad in ["projects", "~other/x", "./x", "/a,relative", "/a#b"] {
+            assert!(roots(bad).validate().is_err(), "{bad:?}");
+        }
+
+        // A confirmation or force is only for a server URL change.
+        let mut forced = name("Desk");
+        forced.force = true;
+        assert!(forced.validate().is_err());
+        let confirmed = ConnectionChanges {
+            confirmation: Some(1),
+            ..name("Desk")
+        };
+        assert!(confirmed.validate().is_err());
+        assert!(ConnectionChanges {
+            confirmation: Some(1),
+            ..url("https://m.example.com")
+        }
+        .validate()
+        .is_ok());
     }
 
     #[cfg(unix)]
@@ -1236,6 +1440,53 @@ pub(crate) mod tests {
             std::fs::read_to_string(&argv).unwrap(),
             "agent\nconfigure\n--json\n--name\nStudio Mac\n"
         );
+        // An invalid value never reaches the program.
+        std::fs::remove_file(&argv).unwrap();
+        assert!(cli
+            .agent_configure(&ConnectionChanges {
+                name: Some("# nope".into()),
+                ..Default::default()
+            })
+            .is_err());
+        assert!(!argv.exists());
+
+        // A server change: Mullion refuses it without --force (exit 15),
+        // and the tray passes --force only for the confirmation it issued.
+        std::fs::write(
+            &script,
+            format!(
+                "printf '%s\\n' \"$@\" > '{}'\ncase \" $* \" in\n *' --force '*) echo '{{\"schemaVersion\":1,\"status\":\"ok\",\"exitCode\":0,\"changed\":[\"MULLION_PRIMARY_URL\"],\"restarted\":true,\"effective\":null}}' ;;\n *) echo '{{\"schemaVersion\":1,\"status\":\"fail\",\"exitCode\":15,\"error\":\"paired\"}}'; exit 15 ;;\nesac\n",
+                argv.display()
+            ),
+        )
+        .unwrap();
+        let confirmations = crate::connection_settings::ServerChangeConfirmations::default();
+        let change = |confirmation| ConnectionChanges {
+            primary_url: Some("https://other.example.com".into()),
+            confirmation,
+            ..Default::default()
+        };
+        let Ok(Configured::NeedsConfirmation { confirmation, .. }) =
+            confirmations.save(change(None), |changes| cli.agent_configure(changes))
+        else {
+            panic!("not asked to confirm");
+        };
+        assert_eq!(
+            std::fs::read_to_string(&argv).unwrap(),
+            "agent\nconfigure\n--json\n--primary-url\nhttps://other.example.com\n"
+        );
+        assert!(matches!(
+            confirmations.save(change(Some(confirmation)), |changes| cli
+                .agent_configure(changes)),
+            Ok(Configured::Ok {
+                restarted: true,
+                ..
+            })
+        ));
+        assert!(std::fs::read_to_string(&argv)
+            .unwrap()
+            .contains("--primary-url\nhttps://other.example.com\n--force\n"));
+
         // A Mullion before these commands: usage on stderr, exit 2.
         std::fs::write(
             &script,

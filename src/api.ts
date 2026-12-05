@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion, getName } from "@tauri-apps/api/app";
-import type { AgentSocketList, AgentStatus, BridgeStatus, Configured, ConnectionChanges, HostPairingView, MullionUpdateStarted, Settings, UpdateResult, WrapperRefreshView } from "./types";
+import type { AgentSocketList, AgentStatus, BridgeStatus, Configured, ConnectionChanges, HostOperationView, HostPairingView, MullionUpdateStarted, Settings, UpdateResult, WrapperRefreshView } from "./types";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 const demoAgentStatus: AgentStatus = { state: "not_detected", label: "Mullion on this computer: not detected" };
@@ -38,6 +38,7 @@ export const api = {
   refreshServerWrapper: () => invoke<WrapperRefreshView>("refresh_server_wrapper"),
   connectionSettings: () => invoke<Configured>("get_connection_settings"),
   saveConnectionSettings: (changes: ConnectionChanges) => invoke<Configured>("save_connection_settings", { changes }),
+  hostOperation: () => inTauri ? invoke<HostOperationView>("host_operation") : Promise.resolve<HostOperationView>({ running: null }),
   agentStatus: () => inTauri ? invoke<AgentStatus>("agent_status") : Promise.resolve(demoAgentStatus),
   diagnosticsPath: () => inTauri ? invoke<string>("diagnostics_path") : Promise.resolve(null),
   version: () => inTauri ? getVersion() : Promise.resolve(null),

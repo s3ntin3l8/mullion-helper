@@ -43,6 +43,7 @@ const { mockApi } = vi.hoisted(() => {
       wrapperRefreshStatus: vi.fn(async () => ({ state: "idle" as const })),
       refreshServerWrapper: vi.fn(async () => ({ state: "idle" as const })),
       openFullDiskAccess: vi.fn(async (): Promise<void> => undefined),
+      hostOperation: vi.fn(async () => ({ running: null })),
       connectionSettings: vi.fn(async () => ({ result: "update_mullion" as const })),
       saveConnectionSettings: vi.fn(async () => ({ result: "update_mullion" as const })),
       updateMullion: vi.fn(async () => ({ version: "1.3.0" as string | null, phase: "downloading" as string | null })),

@@ -1,10 +1,12 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CONFIRM_SERVER_COPY, ConnectionSettings, UPDATE_MULLION_COPY } from "./ConnectionSettings";
+import { ConnectionSettings, UPDATE_MULLION_COPY } from "./ConnectionSettings";
 import { changesFrom } from "./connectionChanges";
-import type { AgentStatus, Configured, ConnectionChanges, EffectiveConnection } from "./types";
+import type { AgentStatus, Configured, ConnectionChanges, EffectiveConnection, HostOperationView } from "./types";
 
+// Rust's text for a server change; the window shows whatever Rust sends.
+const CONFIRM = "This computer is added to its current server, and that doesn't carry over to another one. After changing the server URL, add this computer to the new server again.";
 const EFFECTIVE: EffectiveConnection = { primaryUrl: "https://mullion.example.com", name: "Studio Mac", projectsRoots: ["~/projects"], projectsRootsSource: "env" };
 const AGENT: AgentStatus = { state: "connected", primary: "https://mullion.example.com", label: "connected", can_configure: true };
 
@@ -14,6 +16,7 @@ const { mockApi } = vi.hoisted(() => ({
     agentStatus: vi.fn(async (): Promise<AgentStatus> => ({ state: "not_detected", label: "x" })),
     connectionSettings: vi.fn(async (): Promise<Configured> => ({ result: "update_mullion" })),
     saveConnectionSettings: vi.fn<(changes: ConnectionChanges) => Promise<Configured>>(async () => ({ result: "update_mullion" })),
+    hostOperation: vi.fn(async (): Promise<HostOperationView> => ({ running: null })),
   },
 }));
 vi.mock("./api", () => ({ api: mockApi }));
@@ -63,7 +66,7 @@ describe("ConnectionSettings", () => {
     mockApi.agentStatus.mockResolvedValueOnce(AGENT);
     mockApi.connectionSettings.mockResolvedValueOnce({ result: "ok", changed: [], restarted: false, effective: EFFECTIVE });
     mockApi.saveConnectionSettings
-      .mockResolvedValueOnce({ result: "primary_change_refused" })
+      .mockResolvedValueOnce({ result: "needs_confirmation", confirmation: 7, message: CONFIRM })
       .mockResolvedValueOnce({ result: "ok", changed: ["MULLION_PRIMARY_URL"], restarted: true, effective: { ...EFFECTIVE, primaryUrl: "https://other.example.com" } });
     const user = await open();
     const url = await screen.findByLabelText("Server URL");
@@ -71,11 +74,27 @@ describe("ConnectionSettings", () => {
     await user.type(url, "https://other.example.com");
     await user.click(screen.getByRole("button", { name: "Save and restart Mullion" }));
     expect(mockApi.saveConnectionSettings).toHaveBeenLastCalledWith({ primaryUrl: "https://other.example.com" });
-    expect(await screen.findByText(CONFIRM_SERVER_COPY)).toBeInTheDocument();
-    expect(CONFIRM_SERVER_COPY).not.toMatch(/\bpair/i);
+    expect(await screen.findByText(CONFIRM)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Change server anyway" }));
-    expect(mockApi.saveConnectionSettings).toHaveBeenLastCalledWith({ primaryUrl: "https://other.example.com", force: true });
+    // The confirmation Rust issued goes back; the window never says "force".
+    expect(mockApi.saveConnectionSettings).toHaveBeenLastCalledWith({ primaryUrl: "https://other.example.com", confirmation: 7 });
+    expect(JSON.stringify(mockApi.saveConnectionSettings.mock.calls)).not.toContain("force");
     expect(await screen.findByText("Saved. Mullion restarted with the new settings.")).toBeInTheDocument();
+  });
+
+  it("can't save while another Mullion operation or an update runs", async () => {
+    mockApi.agentStatus.mockResolvedValueOnce(AGENT);
+    mockApi.hostOperation.mockResolvedValueOnce({ running: "wrapper_refresh" });
+    mockApi.connectionSettings.mockResolvedValueOnce({ result: "ok", changed: [], restarted: false, effective: EFFECTIVE });
+    await open();
+    expect(await screen.findByRole("button", { name: "Save and restart Mullion" })).toBeDisabled();
+  });
+
+  it("can't save while Mullion updates itself", async () => {
+    mockApi.agentStatus.mockResolvedValueOnce({ ...AGENT, update_phase: "installing" });
+    mockApi.connectionSettings.mockResolvedValueOnce({ result: "ok", changed: [], restarted: false, effective: EFFECTIVE });
+    await open();
+    expect(await screen.findByRole("button", { name: "Save and restart Mullion" })).toBeDisabled();
   });
 
   it("never writes roots the server set back into the agent's settings", () => {
