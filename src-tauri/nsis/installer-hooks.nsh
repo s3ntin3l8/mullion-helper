@@ -66,6 +66,8 @@ Var MullionLegacyDir
 
   ; Same directory (the normal upgrade): the old Add/Remove Programs entry
   ; and install-location key now describe this install under a stale name.
+  ; HKCU because tauri.conf.json sets installMode "currentUser"; a
+  ; perMachine/both install would write these under HKLM/SHCTX instead.
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${MULLION_LEGACY_PRODUCTNAME}"
   DeleteRegKey HKCU "Software\${MANUFACTURER}\${MULLION_LEGACY_PRODUCTNAME}"
 
