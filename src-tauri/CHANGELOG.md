@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.19](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.18...v0.1.19) (2026-12-05)
+
+
+### Features
+
+* **hosts:** pair and install through Mullion tooling, show agent stats and updates ([#135](https://github.com/s3ntin3l8/mullion-helper/issues/135)) ([ecb6346](https://github.com/s3ntin3l8/mullion-helper/commit/ecb63467c58a7844c6c2033c9622a74668808b01))
+
+
+### Bug Fixes
+
+* **release:** keep @tauri-apps/api on the tauri crate's minor so release builds run ([#136](https://github.com/s3ntin3l8/mullion-helper/issues/136)) ([a5162da](https://github.com/s3ntin3l8/mullion-helper/commit/a5162da2c61292e3e80238ef7576fdc13894b35e))
+
 ## [0.1.18](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.17...v0.1.18) (2026-12-05)
 
 

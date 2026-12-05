@@ -1,6 +1,6 @@
 [package]
 name = "mullion-helper"
-version = "0.1.18"
+version = "0.1.19"
 description = "Native tray app supervising the Mullion SSH-agent bridge"
 license = "AGPL-3.0-or-later"
 edition = "2021"
