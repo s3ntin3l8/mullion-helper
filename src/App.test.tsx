@@ -38,7 +38,7 @@ const { mockApi } = vi.hoisted(() => {
       submitHostPairingLink: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
       submitHostPairingParts: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
       cancelHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
-      confirmHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+      confirmHostPairing: vi.fn<(generation: number) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
     },
   };
 });
@@ -331,7 +331,7 @@ describe("Mullion Helper window", () => {
   });
 
   it("puts a pending request to add this computer above the bridge card and confirms it under the UI guard", async () => {
-    mockApi.hostPairing.mockResolvedValueOnce({ state: "pending", server_origin: "https://m.example.com", expires_at: "2026-12-05T17:40:00Z", insecure_transport: false, existing_pairing: "unknown" });
+    mockApi.hostPairing.mockResolvedValueOnce({ state: "pending", generation: 3, server_origin: "https://m.example.com", expires_at: "2026-12-05T17:40:00Z", insecure_transport: false, existing_pairing: "unknown" });
     const user = userEvent.setup();
     const { container } = render(<App />);
     const heading = await screen.findByText(/Add this computer to the Mullion server at/);
@@ -340,6 +340,6 @@ describe("Mullion Helper window", () => {
     await user.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(mockApi.endUiOperation).toHaveBeenCalledWith(1, true));
     expect(mockApi.beginUiOperation).toHaveBeenCalled();
-    expect(mockApi.confirmHostPairing).toHaveBeenCalledOnce();
+    expect(mockApi.confirmHostPairing).toHaveBeenCalledExactlyOnceWith(3);
   });
 });

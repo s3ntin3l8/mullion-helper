@@ -2,6 +2,7 @@ mod agent_status;
 mod agent_tooling;
 mod headless_process;
 mod host_pairing;
+mod link_delivery;
 mod main_window;
 mod migration;
 mod pairing_link;
@@ -12,7 +13,7 @@ mod updates;
 use agent_status::{AgentStatusSource, AgentStatusView, ReadyEndpointProbe};
 use host_pairing::{HostPairing, HostPairingView, PairingEvent};
 use main_window::MainWindow;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use supervisor::{AgentSocketList, BridgeStatus, Settings, Supervisor};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -119,13 +120,16 @@ fn cancel_host_pairing(pairing: tauri::State<'_, HostPairing>) -> Result<HostPai
     pairing.cancel()
 }
 
+/// `generation` is the pending request the window showed; a different one
+/// (a newer link arrived meanwhile) is refused rather than confirmed blind.
 #[tauri::command]
 async fn confirm_host_pairing(
+    generation: u64,
     pairing: tauri::State<'_, HostPairing>,
 ) -> Result<HostPairingView, String> {
     // The tooling can run an installer; keep it off the main thread.
     let pairing = pairing.inner().clone();
-    run_blocking(move || pairing.confirm()).await
+    run_blocking(move || pairing.confirm(generation)).await
 }
 
 #[tauri::command]
@@ -236,9 +240,30 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
-/// Feeds `mullion:` links from any delivery path into the pending-pairing
-/// state and returns whether there were any. Never logs the links: they carry
-/// a one-time code. Nothing is redeemed here — the window asks first.
+/// Links that arrived before setup finished. macOS can deliver
+/// `RunEvent::Opened` on a cold launch before setup, and a second instance
+/// can launch early too; those wait here until setup releases them.
+type EarlyLinks = Mutex<link_delivery::StartupGate>;
+
+/// Feeds `mullion:` links from a delivery path into the pending-pairing
+/// state, or queues them until setup has run. Returns whether any were
+/// ingested now (so the caller should show the window). Never logs the
+/// links: they carry a one-time code. Nothing is redeemed here — the window
+/// asks first.
+fn deliver_pairing_links(app: &tauri::AppHandle, links: Vec<String>) -> bool {
+    if links.is_empty() {
+        return false;
+    }
+    let now = match app.try_state::<EarlyLinks>() {
+        Some(gate) => gate
+            .lock()
+            .expect("early links mutex poisoned")
+            .offer(links),
+        None => links,
+    };
+    ingest_pairing_links(app, now)
+}
+
 fn ingest_pairing_links(app: &tauri::AppHandle, links: Vec<String>) -> bool {
     let Some(pairing) = app.try_state::<HostPairing>() else {
         return false;
@@ -249,6 +274,25 @@ fn ingest_pairing_links(app: &tauri::AppHandle, links: Vec<String>) -> bool {
         let _ = pairing.ingest(link);
     }
     !links.is_empty()
+}
+
+/// The argv Tauri keeps for `app.restart()` and, on Windows, forwards to the
+/// NSIS updater as `/ARGS` for the post-update relaunch — minus any
+/// `mullion:` link. Managed on the builder, it takes precedence over the
+/// `Env` Tauri would otherwise manage (state is first-set-wins), so a
+/// relaunch can never carry a one-time code in its argv or replay the link.
+fn relaunch_env() -> tauri::Env {
+    let mut env = tauri::Env::default();
+    env.args_os = link_delivery::without_pairing_links(env.args_os);
+    env
+}
+
+/// Global log level. tauri-plugin-log defaults to Trace, and at Trace tao
+/// logs every URL macOS opens the app with (`application:openURLs:` in
+/// tao's app delegate) — including a `mullion://pair` link's one-time code
+/// — straight into the log file. Nothing below Info may reach it.
+fn log_level() -> log::LevelFilter {
+    log::LevelFilter::Info
 }
 
 /// The Mullion dashboard this computer belongs to, once known. Nothing knows
@@ -290,6 +334,8 @@ fn host_pairing(app_handle: Arc<OnceLock<tauri::AppHandle>>) -> HostPairing {
 pub fn run() {
     let app_handle = Arc::new(OnceLock::new());
     let builder = tauri::Builder::default()
+        .manage(relaunch_env())
+        .manage(EarlyLinks::default())
         .manage(MainWindow::default())
         // On the builder, not in setup: the single-instance callback can
         // deliver a link before setup has run.
@@ -316,6 +362,7 @@ pub fn run() {
                 // iterations. 1MB x 6 files is a trivial disk budget for a
                 // desktop app's data dir and gives a crash loop room to
                 // breathe before anything gets evicted. Tracked: issue #36.
+                .level(log_level())
                 .max_file_size(1_000_000)
                 .rotation_strategy(RotationStrategy::KeepSome(5))
                 .build(),
@@ -325,7 +372,7 @@ pub fn run() {
             // A second launch: from a `mullion://` link on Windows/Linux, or
             // just the user opening the app again. Either way, show the
             // window (a link launch never has --background).
-            ingest_pairing_links(app, host_pairing::pairing_urls_from_args(argv));
+            deliver_pairing_links(app, host_pairing::pairing_urls_from_args(argv));
             show_main(app)
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -384,6 +431,7 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let data_dir = app.path().app_data_dir()?;
+            let consumed_links = link_delivery::ConsumedLinks::new(&data_dir);
             let pending_migration = migration::import_legacy_credential(&data_dir);
             let supervisor =
                 Supervisor::new(app.handle().clone(), data_dir).map_err(std::io::Error::other)?;
@@ -543,11 +591,20 @@ pub fn run() {
             }
 
             // Windows/Linux deliver a cold-start link as an argument; macOS
-            // delivers it as RunEvent::Opened below.
-            let opened_by_link = ingest_pairing_links(
-                app.handle(),
+            // delivers it as RunEvent::Opened below (possibly before this
+            // point, in which case it was queued). An argument link already
+            // consumed recently is a relaunch replaying it, not a new click.
+            let startup_links = consumed_links.filter_fresh(
                 host_pairing::pairing_urls_from_args(std::env::args()),
+                chrono::Utc::now(),
             );
+            let mut links = app
+                .state::<EarlyLinks>()
+                .lock()
+                .expect("early links mutex poisoned")
+                .open();
+            links.extend(startup_links);
+            let opened_by_link = ingest_pairing_links(app.handle(), links);
             if !launched_in_background || opened_by_link {
                 show_main(app.handle());
             }
@@ -577,7 +634,8 @@ pub fn run() {
                     .map(String::from)
                     .filter(|url| url.starts_with("mullion:"))
                     .collect::<Vec<_>>();
-                if ingest_pairing_links(app, links) {
+                // Before setup this only queues; setup shows the window.
+                if deliver_pairing_links(app, links) {
                     show_main(app);
                 }
             }
@@ -678,6 +736,35 @@ mod config_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_below_info_reaches_the_log_file() {
+        // tao logs opened URLs (with their pairing code) at Trace.
+        assert!(log_level() <= log::LevelFilter::Info);
+        assert!(log::Level::Trace > log_level());
+        assert!(log::Level::Debug > log_level());
+    }
+
+    #[test]
+    fn a_builder_managed_env_is_what_restart_and_the_updater_read() {
+        use tauri::Manager;
+        let mut env = tauri::Env::default();
+        env.args_os = vec!["helper".into(), "--background".into()];
+        let app = tauri::test::mock_builder()
+            .manage(env)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        assert_eq!(
+            app.env().args_os,
+            vec![
+                std::ffi::OsString::from("helper"),
+                std::ffi::OsString::from("--background")
+            ]
+        );
+        assert!(!relaunch_env().args_os.iter().any(|argument| argument
+            .to_str()
+            .is_some_and(link_delivery::is_pairing_link)));
+    }
 
     #[test]
     fn run_blocking_returns_the_closure_result_off_the_calling_thread() {

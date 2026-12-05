@@ -8,7 +8,7 @@ export interface Notice { kind: "info" | "error"; summary: string; details?: str
 // Never carries the one-time code: the Rust side keeps it in memory only.
 export type HostPairingView =
   | { state: "idle" }
-  | { state: "pending"; server_origin: string; expires_at: string; insecure_transport: boolean; existing_pairing: "unknown"; blocked?: string; error?: string }
+  | { state: "pending"; generation: number; server_origin: string; expires_at: string; insecure_transport: boolean; existing_pairing: "unknown"; blocked?: string; error?: string }
   | { state: "redeeming"; server_origin: string; expires_at: string }
   | { state: "expired"; server_origin: string };
 export interface ToolingStep { step: string; status: "start" | "ok" | "skip" | "log" | "fail"; detail?: string; }

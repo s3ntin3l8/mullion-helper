@@ -94,8 +94,14 @@ impl ReadyEndpointProbe {
         // the probe past it.
         let deadline = Instant::now() + self.timeout;
         let mut stream = TcpStream::connect_timeout(&self.addr, self.timeout).ok()?;
-        let remaining = || deadline.checked_duration_since(Instant::now());
-        stream.set_write_timeout(remaining()).ok()?;
+        // `None` would mean "no timeout", so an exhausted budget bails here
+        // rather than being passed on.
+        let remaining = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+        };
+        stream.set_write_timeout(Some(remaining()?)).ok()?;
         let request = format!(
             "GET /ready HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
             self.addr
@@ -104,7 +110,7 @@ impl ReadyEndpointProbe {
         let mut response = Vec::new();
         let mut buffer = [0_u8; 4096];
         loop {
-            let left = remaining().filter(|left| !left.is_zero())?;
+            let left = remaining()?;
             stream.set_read_timeout(Some(left)).ok()?;
             match stream.read(&mut buffer) {
                 Ok(0) => return Some(response),

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BLOCKED_COPY, EXPIRED_COPY, HostPairing } from "./HostPairing";
@@ -15,16 +15,19 @@ const { mockApi } = vi.hoisted(() => ({
     submitHostPairingLink: vi.fn<(link: string) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
     submitHostPairingParts: vi.fn<(serverUrl: string, code: string) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
     cancelHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
-    confirmHostPairing: vi.fn(async (): Promise<HostPairingView> => ({ state: "idle" })),
+    confirmHostPairing: vi.fn<(generation: number) => Promise<HostPairingView>>(async () => ({ state: "idle" })),
   },
 }));
 vi.mock("./api", () => ({ api: mockApi }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+const { listeners } = vi.hoisted(() => ({ listeners: new Map<string, (event: { payload: unknown }) => void>() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => { listeners.set(name, handler); return () => {}; }),
+}));
 
-afterEach(() => { vi.clearAllMocks(); });
+afterEach(() => { mockApi.isDesktop = false; listeners.clear(); vi.clearAllMocks(); });
 
 const pending = (extra: Partial<Extract<HostPairingView, { state: "pending" }>> = {}): HostPairingView => ({
-  state: "pending", server_origin: "https://m.example.com", expires_at: "2026-12-05T17:40:00Z", insecure_transport: false, existing_pairing: "unknown", ...extra,
+  state: "pending", generation: 1, server_origin: "https://m.example.com", expires_at: "2026-12-05T17:40:00Z", insecure_transport: false, existing_pairing: "unknown", ...extra,
 });
 
 // Runs the operation directly, like App's perform minus the UI guard.
@@ -49,8 +52,22 @@ describe("HostPairing", () => {
 
     await user.click(screen.getByRole("button", { name: "Confirm" }));
     expect(run).toHaveBeenCalledTimes(1);
-    expect(mockApi.confirmHostPairing).toHaveBeenCalledTimes(1);
+    expect(mockApi.confirmHostPairing).toHaveBeenCalledWith(1);
     expect(await screen.findByText("Paste a pairing link")).toBeInTheDocument();
+  });
+
+  it("confirms the request on screen, not one that replaced it unseen", async () => {
+    mockApi.isDesktop = true;
+    const user = userEvent.setup();
+    renderWith(pending());
+    expect(await screen.findByRole("heading")).toHaveTextContent("https://m.example.com");
+    await waitFor(() => expect(listeners.has("host-pairing")).toBe(true));
+    // A second link lands: the screen updates, and Confirm now names it.
+    act(() => listeners.get("host-pairing")!({ payload: pending({ generation: 2, server_origin: "https://other.example" }) }));
+    expect(await screen.findByRole("heading")).toHaveTextContent("https://other.example");
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(mockApi.confirmHostPairing).toHaveBeenCalledWith(2);
+    expect(mockApi.confirmHostPairing).not.toHaveBeenCalledWith(1);
   });
 
   it("warns about plain http to another machine", async () => {

@@ -38,6 +38,7 @@ const BUSY: &str =
     "Mullion Helper is already adding this computer to Mullion. Finish or cancel the current pairing first.";
 const REDEEMING: &str = "Wait for the current step to finish first.";
 const NOTHING_TO_CONFIRM: &str = "There's nothing waiting to be confirmed.";
+const CHANGED: &str = "The request changed. Review it again.";
 
 /// Both clocks, read together. `Instant` alone isn't enough: on macOS it
 /// stops while the machine sleeps, so a link left pending overnight would
@@ -70,6 +71,9 @@ pub enum ExistingPairing {
 pub enum HostPairingView {
     Idle,
     Pending {
+        /// Identifies this request. Confirm must echo it, so a link that
+        /// arrives between rendering and the click can't be confirmed blind.
+        generation: u64,
         server_origin: String,
         expires_at: DateTime<Utc>,
         /// Plain `http://` to anything but this computer.
@@ -171,6 +175,7 @@ impl Core {
         match &self.phase {
             Phase::Idle => HostPairingView::Idle,
             Phase::Pending(pending) => HostPairingView::Pending {
+                generation: self.generation,
                 server_origin: pending.link.origin.clone(),
                 expires_at: pending.expires_at,
                 insecure_transport: insecure_transport(&pending.link.origin),
@@ -219,8 +224,12 @@ impl Core {
         }
     }
 
-    fn begin_confirm(&mut self, now: Now) -> Result<Confirm, &'static str> {
+    /// `seen` is the generation of the request the user confirmed.
+    fn begin_confirm(&mut self, seen: u64, now: Now) -> Result<Confirm, &'static str> {
         self.refresh(now);
+        if seen != self.generation && matches!(self.phase, Phase::Pending(_)) {
+            return Err(CHANGED);
+        }
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Pending(pending) => {
                 self.phase = Phase::Redeeming {
@@ -431,10 +440,10 @@ impl HostPairing {
 
     /// Hands the pending code to the tooling. Blocking: call it off the main
     /// thread. The lock is not held while the tooling runs.
-    pub fn confirm(&self) -> Result<HostPairingView, String> {
+    pub fn confirm(&self, generation: u64) -> Result<HostPairingView, String> {
         let link = {
             let mut core = self.lock();
-            match core.begin_confirm(Now::current()) {
+            match core.begin_confirm(generation, Now::current()) {
                 Ok(Confirm::Redeem(link)) => {
                     self.publish(&core);
                     link
@@ -496,11 +505,7 @@ where
 {
     args.into_iter()
         .skip(1)
-        .filter(|argument| {
-            argument
-                .get(..8)
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mullion:"))
-        })
+        .filter(|argument| crate::link_delivery::is_pairing_link(argument))
         .collect()
 }
 
@@ -648,11 +653,33 @@ mod tests {
     }
 
     #[test]
+    fn confirm_applies_only_to_the_request_the_user_saw() {
+        let h = harness(Ok(()));
+        let seen = h.pairing.ingest(&link_for("https://a.test")).unwrap();
+        let HostPairingView::Pending { generation, .. } = seen else {
+            panic!("{seen:?}");
+        };
+        // Another link lands between rendering and the click.
+        let replaced = h.pairing.ingest(&link_for("https://b.test")).unwrap();
+        assert_eq!(h.pairing.confirm(generation).unwrap_err(), CHANGED);
+        assert_eq!(h.tooling.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(h.pairing.view(), replaced);
+        let HostPairingView::Pending { generation, .. } = replaced else {
+            panic!("{replaced:?}");
+        };
+        assert_eq!(
+            h.pairing.confirm(generation).unwrap(),
+            HostPairingView::Idle
+        );
+        assert_eq!(h.tooling.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn cancel_returns_to_idle() {
         let h = harness(Ok(()));
         h.pairing.ingest(&link_for("https://a.test")).unwrap();
         assert_eq!(h.pairing.cancel().unwrap(), HostPairingView::Idle);
-        assert!(h.pairing.confirm().is_err());
+        assert!(h.pairing.confirm(1).is_err());
         assert_eq!(h.tooling.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -665,7 +692,7 @@ mod tests {
             start,
         )
         .unwrap();
-        let Ok(Confirm::Redeem(link)) = core.begin_confirm(start) else {
+        let Ok(Confirm::Redeem(link)) = core.begin_confirm(1, start) else {
             panic!("expected to redeem");
         };
         assert_eq!(
@@ -676,7 +703,7 @@ mod tests {
             Err(IngestError::Busy)
         );
         assert_eq!(core.cancel(start), Err(REDEEMING));
-        assert!(matches!(core.begin_confirm(start), Err(REDEEMING)));
+        assert!(matches!(core.begin_confirm(1, start), Err(REDEEMING)));
         assert!(matches!(core.view(), HostPairingView::Redeeming { .. }));
         core.finish_confirm(link, Ok(()), start);
         assert_eq!(core.view(), HostPairingView::Idle);
@@ -740,7 +767,7 @@ mod tests {
             wall: start.wall,
         };
         assert!(matches!(
-            core.begin_confirm(later),
+            core.begin_confirm(1, later),
             Ok(Confirm::AlreadyExpired)
         ));
         assert!(matches!(core.view(), HostPairingView::Expired { .. }));
@@ -757,7 +784,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let view = h.pairing.confirm().unwrap();
+        let view = h.pairing.confirm(1).unwrap();
         assert!(matches!(view, HostPairingView::Expired { .. }));
         assert_eq!(h.tooling.calls.load(Ordering::SeqCst), 0);
     }
@@ -768,7 +795,7 @@ mod tests {
             reason: "not installed".into(),
         }));
         h.pairing.ingest(&link_for("http://10.0.0.5:3000")).unwrap();
-        let view = h.pairing.confirm().unwrap();
+        let view = h.pairing.confirm(1).unwrap();
         let value = json(&view);
         assert_eq!(value["state"], "pending");
         assert_eq!(value["blocked"], "not installed");
@@ -790,7 +817,7 @@ mod tests {
         h.assert_code_never_leaked();
         // Still confirmable once the tooling becomes available.
         *h.tooling.result.lock().unwrap() = Ok(());
-        assert_eq!(h.pairing.confirm().unwrap(), HostPairingView::Idle);
+        assert_eq!(h.pairing.confirm(1).unwrap(), HostPairingView::Idle);
     }
 
     #[test]
@@ -800,7 +827,7 @@ mod tests {
             message: "server refused the code".into(),
         }));
         h.pairing.ingest(&link_for("https://a.test")).unwrap();
-        let value = json(&h.pairing.confirm().unwrap());
+        let value = json(&h.pairing.confirm(1).unwrap());
         assert_eq!(value["state"], "pending");
         assert_eq!(value["error"], "server refused the code");
         h.assert_code_never_leaked();
@@ -810,7 +837,7 @@ mod tests {
     fn ok_returns_to_idle() {
         let h = harness(Ok(()));
         h.pairing.ingest(&link_for("https://a.test")).unwrap();
-        assert_eq!(h.pairing.confirm().unwrap(), HostPairingView::Idle);
+        assert_eq!(h.pairing.confirm(1).unwrap(), HostPairingView::Idle);
         assert_eq!(h.tooling.calls.load(Ordering::SeqCst), 1);
         h.assert_code_never_leaked();
     }
@@ -853,7 +880,7 @@ mod tests {
                 start,
             )
             .unwrap();
-        let Ok(Confirm::Redeem(link)) = core.begin_confirm(start) else {
+        let Ok(Confirm::Redeem(link)) = core.begin_confirm(1, start) else {
             panic!("expected to redeem");
         };
         let later = Now {
@@ -927,7 +954,7 @@ mod tests {
         pairing.ingest(&link_for("https://a.test")).unwrap();
         let confirming = {
             let pairing = pairing.clone();
-            std::thread::spawn(move || pairing.confirm())
+            std::thread::spawn(move || pairing.confirm(1))
         };
         entered_rx
             .recv_timeout(Duration::from_secs(5))
@@ -947,7 +974,7 @@ mod tests {
             BUSY
         );
         assert_eq!(pairing.cancel().unwrap_err(), REDEEMING);
-        assert_eq!(pairing.confirm().unwrap_err(), REDEEMING);
+        assert_eq!(pairing.confirm(1).unwrap_err(), REDEEMING);
 
         release_tx.send(()).unwrap();
         let view = confirming.join().unwrap().unwrap();

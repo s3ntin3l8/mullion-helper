@@ -75,9 +75,11 @@ export function HostPairing({ busy, run }: Props) {
     }
   }
 
-  async function confirm() {
+  // Bound to the request on screen: if another link replaced it since this
+  // render, Rust refuses ("The request changed. Review it again.").
+  async function confirm(generation: number) {
     setStep(null);
-    await run(() => apply(api.confirmHostPairing));
+    await run(() => apply(() => api.confirmHostPairing(generation)));
   }
 
   async function cancel() {
@@ -98,7 +100,7 @@ export function HostPairing({ busy, run }: Props) {
       {view.error && <p className="agent-warning" role="alert">{view.error}</p>}
       <p className="hint">This request expires at {expiryTime(view.expires_at)}.</p>
       <div className="host-pairing-actions">
-        <button disabled={disabled} onClick={() => void confirm()}>Confirm</button>
+        <button disabled={disabled} onClick={() => void confirm(view.generation)}>Confirm</button>
         <button className="secondary" disabled={disabled} onClick={() => void cancel()}>Cancel</button>
       </div>
     </div>}

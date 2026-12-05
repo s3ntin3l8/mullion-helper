@@ -25,7 +25,8 @@ export const api = {
   submitHostPairingLink: (link: string) => invoke<HostPairingView>("submit_host_pairing_link", { link }),
   submitHostPairingParts: (serverUrl: string, code: string) => invoke<HostPairingView>("submit_host_pairing_parts", { serverUrl, code }),
   cancelHostPairing: () => invoke<HostPairingView>("cancel_host_pairing"),
-  confirmHostPairing: () => invoke<HostPairingView>("confirm_host_pairing"),
+  // `generation` names the request the user saw; Rust refuses a newer one.
+  confirmHostPairing: (generation: number) => invoke<HostPairingView>("confirm_host_pairing", { generation }),
   agentStatus: () => inTauri ? invoke<AgentStatus>("agent_status") : Promise.resolve(demoAgentStatus),
   diagnosticsPath: () => inTauri ? invoke<string>("diagnostics_path") : Promise.resolve(null),
   version: () => inTauri ? getVersion() : Promise.resolve(null),
