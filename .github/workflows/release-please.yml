@@ -34,6 +34,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
       - name: Resolve published release
         id: release
         env:
@@ -63,7 +66,13 @@ jobs:
           fi
           is_draft="$(jq -r .isDraft <<< "$release_meta")"
           release_id="$(jq -r .databaseId <<< "$release_meta")"
-          release_body="$(jq -r '.body // ""' <<< "$release_meta")"
+          # publish-download-links prepends a Download block to the body; it
+          # must not leak into latest.json `notes` when this run is replayed.
+          # Replay-safe: Actions runs this workflow file from the dispatch ref
+          # and this job checks out that same commit, so any ref that has this
+          # line also has the script (they landed together). Only
+          # build-installers checks out the (possibly older) release tag.
+          release_body="$(jq -r '.body // ""' <<< "$release_meta" | node scripts/release-download-block.mjs strip)"
           # tauri-action turns a non-numeric releaseId into NaN and silently
           # skips every upload (exit 0), so fail here instead.
           if ! [[ "$release_id" =~ ^[0-9]+$ ]]; then
@@ -78,9 +87,11 @@ jobs:
             echo "Release $tag does not point into main" >&2
             exit 1
           fi
-          echo "has_release=true" >> "$GITHUB_OUTPUT"
-          echo "tag_name=$tag" >> "$GITHUB_OUTPUT"
-          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+          {
+            echo "has_release=true"
+            echo "tag_name=$tag"
+            echo "release_id=$release_id"
+          } >> "$GITHUB_OUTPUT"
           if [[ -z "$release_body" ]]; then
             echo "::notice::Release $tag has an empty body; latest.json notes will be empty."
           fi
@@ -110,9 +121,16 @@ jobs:
             # The updater archive is generated from the macOS app bundle; a
             # DMG-only build explicitly skips updater artifacts.
             bundles: app,dmg
+            installer_suffix: .dmg
+            # Stable asset names are a contract (the Mullion dashboard and
+            # release notes link to releases/latest/download/<name>); never
+            # rename them. scripts/release-download-block.mjs lists them too.
+            stable_name: mullion-helper-arm64.dmg
           - os: windows-latest
             label: Windows x64 NSIS
             bundles: nsis
+            installer_suffix: _x64-setup.exe
+            stable_name: mullion-helper-setup-x64.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -131,6 +149,7 @@ jobs:
       - run: npm ci
       - run: npm run stage:sidecar
       - uses: tauri-apps/tauri-action@v1
+        id: tauri
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -162,3 +181,76 @@ jobs:
           worker="$app/Contents/MacOS/mullion-bridge-worker"
           codesign -d --entitlements - "$worker" 2>&1 | tee /tmp/entitlements.txt
           grep -q allow-jit /tmp/entitlements.txt
+      # The versioned installer, its .sig and latest.json above are what the
+      # updater reads and stay untouched. This adds a copy under a stable name
+      # so releases/latest/download/<stable_name> always resolves to the
+      # newest installer. Inline rather than a repo script: a replay checks
+      # out the release tag, which may predate any such script.
+      - name: Upload stable-named installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-release.outputs.tag_name }}
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+          INSTALLER_SUFFIX: ${{ matrix.installer_suffix }}
+          STABLE_NAME: ${{ matrix.stable_name }}
+        run: |
+          set -euo pipefail
+          # Suffix match is end-anchored, so the installer's .sig never matches.
+          # The copy is done in node because artifactPaths holds native
+          # (backslash) paths on Windows. The asset name comes from the copy's
+          # file name; a #label would be display-only.
+          mkdir -p stable-installer
+          # shellcheck disable=SC2016 # the backticks are a JS template literal
+          node -e '
+            const fs = require("node:fs");
+            const paths = JSON.parse(process.env.ARTIFACT_PATHS || "[]");
+            const hits = paths.filter((p) => p.endsWith(process.env.INSTALLER_SUFFIX));
+            if (hits.length !== 1) {
+              console.error(`expected exactly one *${process.env.INSTALLER_SUFFIX} artifact, found ${hits.length}: ${JSON.stringify(paths)}`);
+              process.exit(1);
+            }
+            console.log(`${hits[0]} -> stable-installer/${process.env.STABLE_NAME}`);
+            fs.copyFileSync(hits[0], `stable-installer/${process.env.STABLE_NAME}`);
+          '
+          gh release upload "$TAG" "stable-installer/$STABLE_NAME" --clobber --repo "$GITHUB_REPOSITORY"
+
+  publish-download-links:
+    name: Prepend download links to release notes
+    needs: [resolve-release, build-installers]
+    # !cancelled() for the same reason as build-installers; only link once
+    # every leg has uploaded its stable-named installer.
+    if: ${{ !cancelled() && needs.build-installers.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - name: Prepend Download block
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-release.outputs.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Read the live body (not resolve-release's stripped copy) so a
+          # manual edit since then survives; `add` replaces an existing block,
+          # so re-running this job never duplicates it.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$RUNNER_TEMP/body.md"
+          node scripts/release-download-block.mjs strip < "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/notes.md"
+          node scripts/release-download-block.mjs add < "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/new-body.md"
+          # Never blank Release Please's notes: the new body must still carry
+          # them verbatim after the block.
+          if ! grep -q 'mullion-helper:download:start' "$RUNNER_TEMP/new-body.md" \
+            || [[ "$(node scripts/release-download-block.mjs strip < "$RUNNER_TEMP/new-body.md")" != "$(cat "$RUNNER_TEMP/notes.md")" ]]; then
+            echo "Refusing to rewrite release $TAG: generated body lost the original notes" >&2
+            exit 1
+          fi
+          if cmp -s "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/new-body.md"; then
+            echo "Release $TAG already starts with the current Download block."
+            exit 0
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/new-body.md"
