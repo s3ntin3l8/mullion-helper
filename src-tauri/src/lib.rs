@@ -1,16 +1,23 @@
+mod agent_status;
+mod agent_tooling;
 mod headless_process;
+mod host_pairing;
 mod main_window;
 mod migration;
+mod pairing_link;
 mod supervisor;
 mod tray_status;
 mod updates;
 
+use agent_status::{AgentStatusSource, AgentStatusView, ReadyEndpointProbe};
+use host_pairing::{HostPairing, HostPairingView, PairingEvent};
 use main_window::MainWindow;
+use std::sync::{Arc, OnceLock};
 use supervisor::{AgentSocketList, BridgeStatus, Settings, Supervisor};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, RunEvent, WindowEvent,
+    Emitter, Manager, RunEvent, WindowEvent,
 };
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
@@ -83,6 +90,47 @@ async fn pair_bridge(
 async fn unpair_bridge(supervisor: tauri::State<'_, Supervisor>) -> Result<BridgeStatus, String> {
     let supervisor = supervisor.inner().clone();
     run_blocking(move || supervisor.unpair()).await
+}
+
+#[tauri::command]
+fn get_host_pairing(pairing: tauri::State<'_, HostPairing>) -> HostPairingView {
+    pairing.view()
+}
+
+#[tauri::command]
+fn submit_host_pairing_link(
+    link: String,
+    pairing: tauri::State<'_, HostPairing>,
+) -> Result<HostPairingView, String> {
+    pairing.ingest(&link)
+}
+
+#[tauri::command]
+fn submit_host_pairing_parts(
+    server_url: String,
+    code: String,
+    pairing: tauri::State<'_, HostPairing>,
+) -> Result<HostPairingView, String> {
+    pairing.ingest_parts(&server_url, &code)
+}
+
+#[tauri::command]
+fn cancel_host_pairing(pairing: tauri::State<'_, HostPairing>) -> Result<HostPairingView, String> {
+    pairing.cancel()
+}
+
+#[tauri::command]
+async fn confirm_host_pairing(
+    pairing: tauri::State<'_, HostPairing>,
+) -> Result<HostPairingView, String> {
+    // The tooling can run an installer; keep it off the main thread.
+    let pairing = pairing.inner().clone();
+    run_blocking(move || pairing.confirm()).await
+}
+
+#[tauri::command]
+fn agent_status(source: tauri::State<'_, AgentStatusSource>) -> AgentStatusView {
+    source.current()
 }
 
 #[tauri::command]
@@ -169,6 +217,9 @@ fn updater_builder(app: &tauri::AppHandle) -> tauri_plugin_updater::UpdaterBuild
             if let Some(tray_status) = app.try_state::<tray_status::TrayStatus>() {
                 tray_status.shutdown_for_update();
             }
+            if let Some(agent_status) = app.try_state::<AgentStatusSource>() {
+                agent_status.shutdown_for_update();
+            }
             if let Some(supervisor) = app.try_state::<Supervisor>() {
                 supervisor.shutdown_for_update();
             }
@@ -185,10 +236,64 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
+/// Feeds `mullion:` links from any delivery path into the pending-pairing
+/// state and returns whether there were any. Never logs the links: they carry
+/// a one-time code. Nothing is redeemed here — the window asks first.
+fn ingest_pairing_links(app: &tauri::AppHandle, links: Vec<String>) -> bool {
+    let Some(pairing) = app.try_state::<HostPairing>() else {
+        return false;
+    };
+    for link in &links {
+        // Errors are already logged (without the input) by ingest; the
+        // window shows whatever state resulted.
+        let _ = pairing.ingest(link);
+    }
+    !links.is_empty()
+}
+
+/// The Mullion dashboard this computer belongs to, once known. Nothing knows
+/// it in this version, so "Open dashboard" stays disabled.
+fn dashboard_url(_app: &tauri::AppHandle) -> Option<String> {
+    None
+}
+
+/// The one way to open the Mullion dashboard: in the default browser, never
+/// in an app webview (which would get IPC). Every "Open dashboard" path
+/// goes through here.
+fn open_dashboard(app: &tauri::AppHandle, url: &str) {
+    match url::Url::parse(url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
+            if let Err(error) = app.opener().open_url(parsed.as_str(), None::<&str>) {
+                log::warn!("could not open the Mullion dashboard: {error}");
+            }
+        }
+        _ => log::warn!("refusing to open a dashboard URL that isn't http(s)"),
+    }
+}
+
+fn host_pairing(app_handle: Arc<OnceLock<tauri::AppHandle>>) -> HostPairing {
+    HostPairing::new(
+        Arc::new(agent_tooling::UnavailableTooling),
+        Arc::new(move |event| {
+            // Before setup there is no webview to tell; the snapshot command
+            // covers anything emitted that early.
+            let Some(app) = app_handle.get() else { return };
+            let _ = match event {
+                PairingEvent::View(view) => app.emit(host_pairing::VIEW_EVENT, view),
+                PairingEvent::Progress(step) => app.emit(host_pairing::PROGRESS_EVENT, step),
+            };
+        }),
+    )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let app_handle = Arc::new(OnceLock::new());
     let builder = tauri::Builder::default()
         .manage(MainWindow::default())
+        // On the builder, not in setup: the single-instance callback can
+        // deliver a link before setup has run.
+        .manage(host_pairing(Arc::clone(&app_handle)))
         .manage(Updates::default())
         // First in the chain: this is the app's only logging facility, and
         // registering it early means every plugin/setup step after this one
@@ -216,7 +321,11 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _| {
+            // A second launch: from a `mullion://` link on Windows/Linux, or
+            // just the user opening the app again. Either way, show the
+            // window (a link launch never has --background).
+            ingest_pairing_links(app, host_pairing::pairing_urls_from_args(argv));
             show_main(app)
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -238,7 +347,13 @@ pub fn run() {
             get_update_status,
             begin_ui_operation,
             end_ui_operation,
-            install_update
+            install_update,
+            get_host_pairing,
+            submit_host_pairing_link,
+            submit_host_pairing_parts,
+            cancel_host_pairing,
+            confirm_host_pairing,
+            agent_status
         ])
         .on_window_event(|window, event| {
             if window.label() != "main" {
@@ -251,7 +366,8 @@ pub fn run() {
                 lifecycle.close(app);
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
+            let _ = app_handle.set(app.handle().clone());
             // Belt-and-braces alongside `Info.plist`'s `LSUIElement` key:
             // that key is advisory metadata LaunchServices applies from its
             // own cached registration for the bundle, which is populated at
@@ -287,9 +403,36 @@ pub fn run() {
                 std::env::args().any(|argument| argument == "--background");
 
             let initial_status = supervisor.status();
-            let status_item =
-                MenuItem::with_id(app, "status", "Status: Ready to pair", false, None::<&str>)?;
+            let agent_status_item = MenuItem::with_id(
+                app,
+                "agent_status",
+                agent_status::AgentStatus::NotDetected.label(),
+                false,
+                None::<&str>,
+            )?;
+            let add_host_item = MenuItem::with_id(
+                app,
+                "add_host",
+                "Add this computer to Mullion…",
+                true,
+                None::<&str>,
+            )?;
+            let open_dashboard_item = MenuItem::with_id(
+                app,
+                "open_dashboard",
+                "Open dashboard",
+                dashboard_url(app.handle()).is_some(),
+                None::<&str>,
+            )?;
+            let status_item = MenuItem::with_id(
+                app,
+                "status",
+                tray_status::menu_text("Ready to pair"),
+                false,
+                None::<&str>,
+            )?;
             let separator = PredefinedMenuItem::separator(app)?;
+            let second_separator = PredefinedMenuItem::separator(app)?;
             let open_item =
                 MenuItem::with_id(app, "open", "Open Mullion Helper", true, None::<&str>)?;
             let toggle_item =
@@ -300,16 +443,25 @@ pub fn run() {
             let menu = Menu::with_items(
                 app,
                 &[
-                    &status_item,
+                    &agent_status_item,
+                    &add_host_item,
+                    &open_dashboard_item,
                     &separator,
-                    &open_item,
+                    &status_item,
                     &toggle_item,
+                    &second_separator,
+                    &open_item,
                     &open_logs_item,
                     &quit_item,
                 ],
             )?;
             let tray_status =
                 tray_status::TrayStatus::new(app.handle().clone(), status_item, &initial_status);
+            let agent_status = AgentStatusSource::new(
+                app.handle().clone(),
+                agent_status_item,
+                Box::new(ReadyEndpointProbe::default()),
+            );
 
             TrayIconBuilder::with_id(tray_status::TRAY_ID)
                 .icon(tray_status.initial_icon())
@@ -330,7 +482,12 @@ pub fn run() {
                     }
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => show_main(app),
+                    "open" | "add_host" => show_main(app),
+                    "open_dashboard" => {
+                        if let Some(url) = dashboard_url(app) {
+                            open_dashboard(app, &url);
+                        }
+                    }
                     "toggle" => {
                         let supervisor = app.state::<Supervisor>();
                         // start()/pause() may wait on the op lock behind an
@@ -376,13 +533,21 @@ pub fn run() {
             app.manage(tray_status.clone());
             tray_status.update(&initial_status);
             tray_status.launch();
+            app.manage(agent_status.clone());
+            agent_status.launch();
             supervisor.launch();
             app.state::<Updates>().launch(app.handle());
             if should_start {
                 supervisor.start();
             }
 
-            if !launched_in_background {
+            // Windows/Linux deliver a cold-start link as an argument; macOS
+            // delivers it as RunEvent::Opened below.
+            let opened_by_link = ingest_pairing_links(
+                app.handle(),
+                host_pairing::pairing_urls_from_args(std::env::args()),
+            );
+            if !launched_in_background || opened_by_link {
                 show_main(app.handle());
             }
 
@@ -402,6 +567,19 @@ pub fn run() {
             } if label == "main" => {
                 app.state::<MainWindow>().on_destroyed(app);
             }
+            // macOS delivers `mullion://` links here, on cold start and while
+            // running alike.
+            #[cfg(target_os = "macos")]
+            RunEvent::Opened { urls } => {
+                let links = urls
+                    .into_iter()
+                    .map(String::from)
+                    .filter(|url| url.starts_with("mullion:"))
+                    .collect::<Vec<_>>();
+                if ingest_pairing_links(app, links) {
+                    show_main(app);
+                }
+            }
             RunEvent::ExitRequested { code, api, .. } if main_window::keep_running(code) => {
                 api.prevent_exit();
             }
@@ -410,6 +588,9 @@ pub fn run() {
                 app.state::<Updates>().shutdown();
                 if let Some(tray_status) = app.try_state::<tray_status::TrayStatus>() {
                     tray_status.shutdown();
+                }
+                if let Some(agent_status) = app.try_state::<AgentStatusSource>() {
+                    agent_status.shutdown();
                 }
                 if let Some(supervisor) = app.try_state::<Supervisor>() {
                     supervisor.shutdown();
@@ -448,6 +629,48 @@ mod installer_tests {
                 r#"!insertmacro CheckIfAppIsRunning "mullion-bridge-worker.exe" "Mullion Bridge Worker""#
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use serde_json::Value;
+
+    #[test]
+    fn the_mullion_scheme_is_registered_for_bundling() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config.pointer("/plugins/deep-link/desktop/schemes/0"),
+            Some(&Value::String("mullion".into()))
+        );
+        let plist = include_str!("../Info.plist");
+        assert!(plist.contains("<key>CFBundleURLSchemes</key>"));
+        assert!(plist.contains("<string>mullion</string>"));
+    }
+
+    /// No capability may reach beyond the local `main` window, and none may
+    /// grant IPC to remote content — so a future window showing the Mullion
+    /// dashboard (or any web page) can never call these commands.
+    #[test]
+    fn every_capability_targets_only_the_main_window_and_no_remote_urls() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let capability: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let name = path.display();
+            assert_eq!(
+                capability.get("windows"),
+                Some(&serde_json::json!(["main"])),
+                "{name}"
+            );
+            assert!(capability.get("webviews").is_none(), "{name}");
+            assert!(capability.get("remote").is_none(), "{name}");
+            checked += 1;
+        }
+        assert!(checked > 0);
     }
 }
 

@@ -146,10 +146,7 @@ impl<R: Runtime> TrayStatus<R> {
         self.0
             .palette
             .store(presentation.palette as u8, Ordering::SeqCst);
-        let _ = self
-            .0
-            .status_item
-            .set_text(format!("Status: {}", presentation.label));
+        let _ = self.0.status_item.set_text(menu_text(presentation.label));
         if let Some(tray) = self.0.app.tray_by_id(TRAY_ID) {
             let _ = tray.set_tooltip(Some(format!("Mullion Helper — {}", presentation.label)));
         }
@@ -217,6 +214,12 @@ impl<R: Runtime> TrayStatus<R> {
             BASE_ICON.height(),
         )
     }
+}
+
+/// The tray menu's bridge line. Prefixed "SSH bridge" because the menu also
+/// shows whether Mullion itself runs on this computer.
+pub fn menu_text(label: &str) -> String {
+    format!("SSH bridge: {label}")
 }
 
 /// Pre-renders the pulse frames for `palette` and whether they are a macOS
@@ -431,6 +434,15 @@ mod tests {
             assert_eq!(&frames[0][..12], &base.rgba()[..12]);
             assert_eq!(frames[0][12..15], COLORS[palette as usize]);
         }
+    }
+
+    #[test]
+    fn the_menu_line_names_the_ssh_bridge() {
+        assert_eq!(menu_text("Bridge paused"), "SSH bridge: Bridge paused");
+        assert_eq!(
+            menu_text(Presentation::for_state(&BridgeState::Unpaired).label),
+            "SSH bridge: Ready to pair"
+        );
     }
 
     #[test]
