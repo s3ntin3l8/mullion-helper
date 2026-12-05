@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.17](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.16...v0.1.17) (2026-12-05)
+
+
+### Bug Fixes
+
+* **deps:** bump url and cookie to clear RUSTSEC-2026-0592/0594 ([#119](https://github.com/s3ntin3l8/mullion-helper/issues/119)) ([664911b](https://github.com/s3ntin3l8/mullion-helper/commit/664911ba3c9fe1cd000a6d89f8edd4817b5bffb7))
+* **deps:** refresh cross-spawn and zod to clear npm audit advisories ([#123](https://github.com/s3ntin3l8/mullion-helper/issues/123)) ([7c845a0](https://github.com/s3ntin3l8/mullion-helper/commit/7c845a0af7197f3b4562909d89ed902ed642ba04))
+
 ## [0.1.16](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.15...v0.1.16) (2026-10-18)
 
 
