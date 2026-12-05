@@ -80,7 +80,11 @@ jobs:
     # `github-actions[bot]` is release-please: its PRs are a generated
     # version bump + changelog with nothing to review. Dependabot PRs ARE
     # reviewed (#97, s3ntin3l8/.github#96): a bump can silently change a
-    # runtime tool version (runway#627). A dependabot-authored run only sees
+    # runtime tool version (runway#627). That review covers the PR as
+    # opened only: dependabot force-pushes on a rebase or an in-range bump,
+    # and `synchronize` is deliberately not a trigger (see the top of this
+    # file), so @mention the bot to re-review an updated bump.
+    # A dependabot-authored run only sees
     # the repo's *Dependabot* secret store, so HERMES_APP_ID /
     # HERMES_APP_PRIVATE_KEY / HERMES_API_KEY must exist there too; if they
     # are missing, the reusable workflow skips green with a notice.
