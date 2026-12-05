@@ -35,7 +35,10 @@ first, same reasoning `mullion-session-manager` applied to its own
 `macos-15`): `npm ci`, `npm audit --audit-level=high` (Linux leg only; the
 npm counterpart of the `cargo audit` above, dev deps included), `npm run
 lint`, `npm test`, then stages and executes the worker SEA, asserting the
-macOS JIT entitlement on the macOS leg.
+macOS JIT entitlement on the macOS leg. `npm-audit-weekly.yml` runs
+`npm audit --package-lock-only --audit-level=moderate` every Wednesday (and
+on demand), so moderate advisories, which the per-PR gate deliberately
+ignores, still surface without failing anyone's PR.
 
 **No CodeQL.** CodeQL has no Rust language support at all (Go, Python,
 JS/TS, C/C++, C#, Java/Kotlin, Swift — not Rust). `cargo audit` (dependency

@@ -1,0 +1,63 @@
+name: npm audit (weekly)
+
+# Weekly advisory scan at --audit-level=moderate. The per-PR gate in
+# ci-cd.yml (frontend-and-worker) only fails on high/critical so a newly
+# published moderate advisory never reds an unrelated PR; this run keeps
+# moderate findings on the record instead. A failing run shows red on the
+# Actions tab and notifies whoever last edited the cron; fix with a
+# lockfile refresh (`npm update <pkg>`) or let the weekly dependabot npm
+# group pick it up.
+#
+# --package-lock-only: audits the committed lockfile without installing,
+# so no package (or its install scripts) ever runs here.
+on:
+  schedule:
+    # Wednesdays 06:17 UTC: midweek, between dependabot's weekly runs, and
+    # off the top of the hour that scheduled jobs pile onto.
+    - cron: "17 6 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm-audit:
+    runs-on: ubuntu-latest
+    # A hung registry call must not hold the runner for the 360-minute default.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      # Gated on the parsed counts, not npm's exit code: npm audit also exits
+      # non-zero when the audit endpoint itself errors (registry 5xx/timeout),
+      # which would make a red run ambiguous. Here an endpoint error fails
+      # with its own message, and only moderate/high/critical counts fail as
+      # an advisory. The report lists every severity, including low/info.
+      - name: npm audit (fails on moderate and above)
+        run: |
+          status=0
+          npm audit --package-lock-only --json > "$RUNNER_TEMP/audit.json" || status=$?
+          if ! jq -e '.metadata.vulnerabilities' "$RUNNER_TEMP/audit.json" > /dev/null 2>&1; then
+            echo "::error::npm audit returned no report (exit $status): audit endpoint error, not an advisory"
+            {
+              echo '## npm audit: endpoint error (not an advisory)'
+              echo '```'
+              cat "$RUNNER_TEMP/audit.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          counts=$(jq -r '.metadata.vulnerabilities | "\(.critical) critical, \(.high) high, \(.moderate) moderate (\(.low) low, \(.info) info)"' "$RUNNER_TEMP/audit.json")
+          failing=$(jq '.metadata.vulnerabilities | .moderate + .high + .critical' "$RUNNER_TEMP/audit.json")
+          {
+            echo "## npm audit: $counts"
+            echo '```'
+            npm audit --package-lock-only || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failing" -gt 0 ]; then
+            echo "::error::$failing moderate-or-higher npm advisories: $counts"
+            exit 1
+          fi
