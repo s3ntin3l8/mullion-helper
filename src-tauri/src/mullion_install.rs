@@ -117,6 +117,24 @@ fn configured_home(data_dir: &Path) -> Option<PathBuf> {
     }
 }
 
+/// `mullion-host`, relative to an install root.
+const HOST_CLI_SCRIPT: &str = "current/dist/cli/host.mjs";
+
+/// A release directory without a usable `install.json`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leftover {
+    #[default]
+    None,
+    /// `mullion-host` is there: `install.sh` links `current` and pairs
+    /// *before* it writes `install.json`, so a run that failed at pairing
+    /// (an invalid code, a deadline kill) leaves this. The installer is
+    /// idempotent into the same root, so it is simply run again.
+    Partial,
+    /// A release from before `mullion-host` (and `install.json`): too old
+    /// to pair from the Helper.
+    Legacy,
+}
+
 /// The ordered install roots to look in. See the module docs.
 #[derive(Clone, Debug)]
 pub struct Locator {
@@ -139,14 +157,21 @@ impl Locator {
         Self { candidates }
     }
 
-    /// A candidate holding a release (`current`) but no usable
-    /// `install.json`: an install from before Mullion wrote one, which
-    /// `mullion-host` (and so pairing from the Helper) predates too.
-    pub fn legacy_root(&self) -> Option<PathBuf> {
-        self.candidates
+    /// What the first candidate holding a release (`current`) but no usable
+    /// `install.json` is, if there is one.
+    pub fn leftover(&self) -> Leftover {
+        let Some(dir) = self
+            .candidates
             .iter()
             .find(|dir| dir.join("current").exists())
-            .cloned()
+        else {
+            return Leftover::None;
+        };
+        if dir.join(HOST_CLI_SCRIPT).exists() {
+            Leftover::Partial
+        } else {
+            Leftover::Legacy
+        }
     }
 
     /// The first candidate holding a well-formed `install.json`.
@@ -206,6 +231,19 @@ pub struct HostStatus {
     pub dashboard_url: Option<String>,
     pub update: Option<UpdateInfo>,
     pub update_phase: Option<String>,
+    /// Not sent by any release yet: s3ntin3l8/mullion-session-manager#3865
+    /// adds it (additively, no schema bump). When present, its `stale` is
+    /// Mullion's own verdict on an in-flight phase.
+    pub update_status: Option<UpdateStatus>,
+}
+
+/// `status --json`'s `updateStatus` (mullion-session-manager#3865).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus {
+    pub phase: Option<String>,
+    #[serde(default)]
+    pub stale: bool,
 }
 
 impl HostStatus {
@@ -231,6 +269,13 @@ impl HostStatus {
     /// phases (`IN_FLIGHT_PHASES` in its update-apply.ts). A finished or
     /// failed update leaves its last phase behind, which isn't running.
     pub fn updating(&self) -> bool {
+        if self
+            .update_status
+            .as_ref()
+            .is_some_and(|status| status.stale)
+        {
+            return false;
+        }
         matches!(
             self.update_phase.as_deref(),
             Some("downloading" | "installing" | "verifying" | "restarting")
@@ -266,9 +311,8 @@ pub struct Observation {
     pub report: Option<Result<StatusReport, String>>,
     /// Something answered Mullion's `/ready` on this computer.
     pub mullion_running: bool,
-    /// No `install.json`, but a release directory: an install too old for
-    /// the Helper.
-    pub legacy_install: bool,
+    /// No `install.json`, but a release directory (see [`Leftover`]).
+    pub leftover: Leftover,
 }
 
 #[derive(Clone, Default)]
@@ -313,11 +357,17 @@ impl HostCli {
     }
 
     pub fn status(&self) -> Result<StatusReport, String> {
+        self.status_within(STATUS_DEADLINE)
+    }
+
+    /// [`Self::status`], waiting at most `limit` (and never longer than
+    /// its own deadline): a pairing passes what is left of its own.
+    pub fn status_within(&self, limit: Duration) -> Result<StatusReport, String> {
         let mut stdout = String::new();
         let finished = child_run::run(
             self.command(&["status", "--json"]),
             None,
-            STATUS_DEADLINE,
+            limit.min(STATUS_DEADLINE),
             &mut |line| {
                 if stdout.len() < 64 * 1024 {
                     stdout.push_str(line);
@@ -514,6 +564,25 @@ pub(crate) mod tests {
         };
         assert_eq!(status.update_target(), None);
         assert!(status.updating());
+        // Mullion's own staleness verdict (#3865), when it sends one, wins.
+        let stale = HostStatus {
+            update_phase: Some("downloading".into()),
+            update_status: Some(UpdateStatus {
+                phase: Some("downloading".into()),
+                stale: true,
+            }),
+            ..Default::default()
+        };
+        assert!(!stale.updating());
+        let parsed = parse_status(&README_STATUS.replacen(
+            '{',
+            r#"{"updateStatus":{"phase":"downloading","updatedAt":1767225600000,"stale":true},"#,
+            1,
+        ));
+        let Some(StatusReport::Known(parsed)) = parsed else {
+            panic!("not parsed");
+        };
+        assert!(parsed.update_status.unwrap().stale);
         for phase in ["idle", "failed", "done", ""] {
             let done = HostStatus {
                 update_phase: Some(phase.into()),
@@ -548,12 +617,20 @@ pub(crate) mod tests {
             ]))
         );
         assert!(!found.is_primary());
-        // A release without install.json is found as legacy, not as an install.
+        // A release without install.json is a leftover, not an install:
+        // legacy without mullion-host, partial with it.
         let legacy = root.join("legacy");
         std::fs::create_dir_all(legacy.join("current")).unwrap();
         let locator = Locator::new(vec![legacy.clone()]);
         assert_eq!(locator.find(), None);
-        assert_eq!(locator.legacy_root(), Some(legacy));
+        assert_eq!(locator.leftover(), Leftover::Legacy);
+        std::fs::create_dir_all(legacy.join("current/dist/cli")).unwrap();
+        std::fs::write(legacy.join(HOST_CLI_SCRIPT), "").unwrap();
+        assert_eq!(locator.leftover(), Leftover::Partial);
+        assert_eq!(
+            Locator::new(vec![root.join("none")]).leftover(),
+            Leftover::None
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -18,7 +18,7 @@
 
 use crate::child_run::{self, RunError};
 use crate::mullion_install::{
-    HostCli, Install, Locator, Observation, SharedObservation, StatusReport,
+    HostCli, Install, Leftover, Locator, Observation, SharedObservation, StatusReport,
 };
 use crate::pairing_link::PairingCode;
 use serde::Serialize;
@@ -776,23 +776,23 @@ pub enum Selection {
 }
 
 /// `install.json` present and `mullion-host` understood → `mullion-host`;
-/// nothing installed → the installer; installed but too old (no
-/// `install.json` beside its `current`, no `hostCli`, or an unknown
-/// `schemaVersion`) → blocked. `report` is `None` before the CLI has been
-/// asked.
+/// nothing installed, or a partial install a failed installer run left
+/// behind → the installer; installed but too old (a `current` without
+/// `mullion-host`, no `hostCli`, or an unknown `schemaVersion`) → blocked.
+/// `report` is `None` before the CLI has been asked.
 pub fn select(
     install: Option<&Install>,
-    legacy_install: bool,
+    leftover: Leftover,
     report: Option<&Result<StatusReport, String>>,
     mullion_running: bool,
 ) -> Selection {
     let Some(install) = install else {
-        return if legacy_install {
-            Selection::Blocked(TOO_OLD.into())
-        } else if mullion_running {
-            Selection::Blocked(NOT_FOUND.into())
-        } else {
-            Selection::Installer
+        return match leftover {
+            Leftover::Legacy => Selection::Blocked(TOO_OLD.into()),
+            // The installer is idempotent into the same root.
+            Leftover::Partial => Selection::Installer,
+            Leftover::None if mullion_running => Selection::Blocked(NOT_FOUND.into()),
+            Leftover::None => Selection::Installer,
         };
     };
     if install.is_primary() {
@@ -849,7 +849,7 @@ pub fn existing_pairing(observation: &Observation) -> ExistingPairing {
                 ExistingPairing::None
             }
         }
-        (None, _) if !observation.mullion_running && !observation.legacy_install => {
+        (None, _) if !observation.mullion_running && observation.leftover != Leftover::Legacy => {
             ExistingPairing::None
         }
         _ => ExistingPairing::Unknown,
@@ -880,7 +880,11 @@ impl AgentTooling for LocalTooling {
     fn preflight(&self) -> Preflight {
         let observation = self.observation.get();
         let install = self.locator.find();
-        let legacy = install.is_none() && self.locator.legacy_root().is_some();
+        let leftover = if install.is_none() {
+            self.locator.leftover()
+        } else {
+            Leftover::None
+        };
         // The probe may not have seen this install yet (a link at startup).
         let current = install == observation.install;
         let existing = if current {
@@ -891,7 +895,7 @@ impl AgentTooling for LocalTooling {
         let report = current.then_some(observation.report.as_ref()).flatten();
         match select(
             install.as_ref(),
-            legacy,
+            leftover,
             report,
             observation.mullion_running,
         ) {
@@ -919,13 +923,18 @@ impl AgentTooling for LocalTooling {
         let deadline = Instant::now() + self.deadline;
         let install = self.locator.find();
         // Ask the CLI fresh: the cached probe may be up to a minute old.
+        let left = || deadline.saturating_duration_since(Instant::now());
         let report = install
             .as_ref()
             .and_then(Install::host_cli)
-            .map(|cli| cli.status());
+            .map(|cli| cli.status_within(left()));
         let mullion_running = self.observation.get().mullion_running;
-        let legacy = install.is_none() && self.locator.legacy_root().is_some();
-        match select(install.as_ref(), legacy, report.as_ref(), mullion_running) {
+        let leftover = if install.is_none() {
+            self.locator.leftover()
+        } else {
+            Leftover::None
+        };
+        match select(install.as_ref(), leftover, report.as_ref(), mullion_running) {
             Selection::Blocked(reason) => Err(ToolingError::NotAvailable { reason }),
             Selection::Installer => {
                 let paired = self.installer.pair_until(
@@ -941,7 +950,7 @@ impl AgentTooling for LocalTooling {
                     .locator
                     .find()
                     .and_then(|install| install.host_cli())
-                    .map(|cli| cli.status());
+                    .map(|cli| cli.status_within(left()));
                 verify_installed(paired, status)
             }
             Selection::HostCli(cli) => HostCliTooling::new(cli).pair_until(
@@ -1038,24 +1047,36 @@ pub(crate) mod tests {
 
     #[test]
     fn selection_follows_the_install() {
-        assert_eq!(select(None, false, None, false), Selection::Installer);
-        // A release from before install.json: `current` but no install.json.
         assert_eq!(
-            select(None, true, None, false),
+            select(None, Leftover::None, None, false),
+            Selection::Installer
+        );
+        // A release from before install.json: `current` but no mullion-host.
+        assert_eq!(
+            select(None, Leftover::Legacy, None, false),
             Selection::Blocked(TOO_OLD.into())
         );
+        // What a failed installer run leaves: the installer runs again.
         assert_eq!(
-            select(None, false, None, true),
+            select(None, Leftover::Partial, None, false),
+            Selection::Installer
+        );
+        assert_eq!(
+            select(None, Leftover::Partial, None, true),
+            Selection::Installer
+        );
+        assert_eq!(
+            select(None, Leftover::None, None, true),
             Selection::Blocked(NOT_FOUND.into())
         );
         let old = install(None, "agent");
         assert_eq!(
-            select(Some(&old), false, None, true),
+            select(Some(&old), Leftover::None, None, true),
             Selection::Blocked(TOO_OLD.into())
         );
         let current = install(Some(cli_argv()), "agent");
         assert_eq!(
-            select(Some(&current), false, None, false),
+            select(Some(&current), Leftover::None, None, false),
             Selection::HostCli(HostCli::new(cli_argv()))
         );
         let agent = HostStatus {
@@ -1065,13 +1086,13 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(
-            select(Some(&current), false, Some(&known(agent)), false),
+            select(Some(&current), Leftover::None, Some(&known(agent)), false),
             Selection::HostCli(HostCli::new(cli_argv()))
         );
         assert_eq!(
             select(
                 Some(&current),
-                false,
+                Leftover::None,
                 Some(&Ok(StatusReport::UnsupportedSchema(2))),
                 false
             ),
@@ -1084,20 +1105,20 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(
-            select(Some(&current), false, Some(&known(primary)), false),
+            select(Some(&current), Leftover::None, Some(&known(primary)), false),
             Selection::Blocked(PRIMARY.into())
         );
         assert_eq!(
             select(
                 Some(&install(Some(cli_argv()), "primary")),
-                false,
+                Leftover::None,
                 None,
                 false
             ),
             Selection::Blocked(PRIMARY.into())
         );
         assert!(matches!(
-            select(Some(&current), false, Some(&Err("boom".into())), false),
+            select(Some(&current), Leftover::None, Some(&Err("boom".into())), false),
             Selection::Blocked(reason) if reason.contains("boom")
         ));
     }
@@ -1114,7 +1135,7 @@ pub(crate) mod tests {
                 ..Default::default()
             })),
             mullion_running: true,
-            legacy_install: false,
+            leftover: Leftover::None,
         };
         assert_eq!(
             existing_pairing(&paired),
@@ -1697,6 +1718,57 @@ pub(crate) mod tests {
                     urls: Default::default(),
                 }),
             }
+        }
+
+        /// What `install.sh` leaves when pairing fails: `current` (with
+        /// `mullion-host`) is linked, `install.json` isn't written yet.
+        fn partial_then_exit_6(dir: &Path) -> InstallerTooling {
+            let script = dir.join("partial.sh");
+            std::fs::write(
+                &script,
+                format!(
+                    "cat >/dev/null\nfor root; do :; done\necho run >> '{}/runs'\nmkdir -p \"$root/current/dist/cli\"\n: > \"$root/current/dist/cli/host.mjs\"\necho '{{\"step\":\"install\",\"status\":\"fail\",\"detail\":\"pairing failed: invalid code\",\"exitCode\":6}}'\nexit 6\n",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            InstallerTooling {
+                kind: InstallerKind::Sh,
+                base_url: "https://example.invalid/download/".into(),
+                install_root: dir.join("root"),
+                fetch: Box::new(CopyFetch {
+                    source: script,
+                    urls: Default::default(),
+                }),
+            }
+        }
+
+        #[test]
+        fn a_failed_installer_run_is_retried_by_the_installer() {
+            let dir = temp_dir("partial");
+            let tooling = LocalTooling {
+                locator: Locator::new(vec![dir.join("root")]),
+                observation: SharedObservation::default(),
+                installer: partial_then_exit_6(&dir),
+                deadline: PAIR_DEADLINE,
+            };
+            let first = tooling.pair("https://m.example.com", &code(), false, &mut |_| {});
+            assert!(matches!(
+                first,
+                Err(ToolingError::Failed { exit_code: Some(6), ref message, .. }) if message.contains("open the link again")
+            ));
+            assert!(dir.join("root/current/dist/cli/host.mjs").exists());
+            assert!(!dir.join("root/install.json").exists());
+            // Not "update Mullion": the installer runs again.
+            let preflight = tooling.preflight();
+            assert_eq!(preflight.blocked, None);
+            assert_eq!(
+                preflight.installs_into,
+                Some(dir.join("root").display().to_string())
+            );
+            let _ = tooling.pair("https://m.example.com", &code(), false, &mut |_| {});
+            assert_eq!(read(&dir, "runs"), "run\nrun\n");
+            let _ = std::fs::remove_dir_all(dir);
         }
 
         #[test]

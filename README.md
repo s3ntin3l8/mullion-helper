@@ -59,6 +59,9 @@ and the Helper never redeems it or holds a machine credential itself.
   Helper runs `mullion-host pair <server> --json`. If this computer is already
   added to a server, the window asks a second time before replacing it, and
   only then passes `--force`.
+- **A previous installer run stopped part-way** (Mullion's `current` release
+  is there but `install.json` isn't yet, e.g. after a refused code): the
+  installer runs again into the same folder.
 - **Nothing is installed**: the Helper downloads Mullion's installer
   (`mullion-install.sh` on macOS/Linux, `mullion-install.ps1` on Windows) from
   the latest Mullion release at that moment — it is never bundled — and runs
@@ -123,7 +126,9 @@ name. It is an implementation detail, not a supported CLI or download.
 The tray's **Updates** menu and the window's Updates section show both
 update pipelines, which stay separate: Mullion Helper's own (below) and
 Mullion's, which **Update Mullion** starts with `mullion-host update --json`
-(Mullion's own self-update; the window follows its progress).
+(Mullion's own self-update; the window follows its progress). An update
+phase that hasn't changed for 30 minutes is treated as an interrupted
+update, and **Update Mullion** is offered again.
 
 Background startup does not create a settings webview. The native app checks
 for signed whole-app updates after startup and every 24 hours, even while the

@@ -261,18 +261,50 @@ mod tests {
         assert_eq!(finished.code, Some(0));
     }
 
+    fn alive(pid: &str) -> bool {
+        Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
     #[test]
     fn the_deadline_kills_a_hung_child_and_its_grandchildren() {
+        let dir = std::env::temp_dir().join(format!(
+            "helper-child-run-{}-{:?}",
+            std::process::id(),
+            Instant::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("grandchild.pid");
         let started = Instant::now();
         let result = run(
             // The grandchild inherits stdout, so waiting for EOF would hang.
-            sh("echo started; sleep 600 & sleep 600"),
+            sh(&format!(
+                "sleep 600 & echo $! > '{}'; echo started; sleep 600",
+                pid_file.display()
+            )),
             None,
             Duration::from_millis(500),
             &mut |_| {},
         );
         assert_eq!(result, Err(RunError::TimedOut));
         assert!(started.elapsed() < Duration::from_secs(5));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let pid = pid.trim();
+        assert!(!pid.is_empty());
+        // The kill is synchronous, but give the kernel a moment to reap.
+        let gone = (0..50).any(|_| {
+            if alive(pid) {
+                thread::sleep(Duration::from_millis(20));
+                false
+            } else {
+                true
+            }
+        });
+        assert!(gone, "grandchild {pid} survived the deadline");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -139,7 +139,8 @@ async fn confirm_host_pairing(
     let pairing = pairing.inner().clone();
     let result = run_blocking(move || pairing.confirm(generation, replace_existing)).await;
     if let Some(source) = app.try_state::<AgentStatusSource>() {
-        source.refresh();
+        // A pairing restarts the agent: follow its channel coming up.
+        source.refresh_burst();
     }
     result
 }

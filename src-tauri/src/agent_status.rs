@@ -9,7 +9,9 @@
 //! `GET /ready`, which can't tell a Mullion agent from a primary, so those
 //! labels stay neutral ("Mullion on this computer: …").
 
-use crate::mullion_install::{HostStatus, Locator, Observation, SharedObservation, StatusReport};
+use crate::mullion_install::{
+    HostStatus, Leftover, Locator, Observation, SharedObservation, StatusReport,
+};
 use crate::tray_status::AgentAttention;
 use serde::Serialize;
 use serde_json::Value;
@@ -17,7 +19,7 @@ use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
@@ -34,6 +36,10 @@ const MAX_RESPONSE: usize = 16 * 1024;
 const PROBE_INTERVAL: Duration = Duration::from_secs(60);
 /// While Mullion updates itself, so the window follows its phases.
 const UPDATING_INTERVAL: Duration = Duration::from_secs(2);
+/// After a pairing: how often, and how many times, to probe while the
+/// agent's channel comes up (so the icon doesn't stay red for a minute).
+const BURST_INTERVAL: Duration = Duration::from_secs(2);
+const BURST_PROBES: u8 = 10;
 const SLEEP_STEP: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -350,6 +356,34 @@ pub struct HostStatusProbe {
     locator: Locator,
     ready: ReadyEndpointProbe,
     observation: SharedObservation,
+    /// The in-flight update phase last seen, and since when.
+    phase_seen: Mutex<Option<(String, Instant)>>,
+}
+
+/// How long one in-flight update phase may stay unchanged before it counts
+/// as an update that died (Mullion's own `STALE_STATUS_SECONDS`). Until
+/// mullion-session-manager#3865 ships `updateStatus.stale`, `status --json`
+/// copies `.update-status.json`'s phase however old it is, so a killed
+/// self-update would otherwise read as "Updating…" (and fast polling)
+/// forever. A real update still running answers `update` with exit 12.
+pub const STALE_UPDATE_PHASE: Duration = Duration::from_secs(30 * 60);
+
+/// Tracks `phase` across probes; true once the same in-flight phase has been
+/// seen for [`STALE_UPDATE_PHASE`].
+fn phase_is_stale(seen: &mut Option<(String, Instant)>, phase: Option<&str>, now: Instant) -> bool {
+    let Some(phase) = phase else {
+        *seen = None;
+        return false;
+    };
+    match seen {
+        Some((last, since)) if last == phase => {
+            now.saturating_duration_since(*since) >= STALE_UPDATE_PHASE
+        }
+        _ => {
+            *seen = Some((phase.to_owned(), now));
+            false
+        }
+    }
 }
 
 impl HostStatusProbe {
@@ -362,6 +396,7 @@ impl HostStatusProbe {
             locator,
             ready,
             observation,
+            phase_seen: Mutex::new(None),
         }
     }
 }
@@ -375,7 +410,13 @@ impl AgentProbe for HostStatusProbe {
             .map(|cli| cli.status());
         let (agent, mullion_running) = match &report {
             Some(Ok(StatusReport::Known(status))) => {
-                (report_from_host_status(status), status.running)
+                let mut agent = report_from_host_status(status);
+                let mut seen = self.phase_seen.lock().expect("phase mutex poisoned");
+                if phase_is_stale(&mut seen, agent.update_phase.as_deref(), Instant::now()) {
+                    // Back to normal polling, with "Update Mullion" offered again.
+                    agent.update_phase = None;
+                }
+                (agent, status.running)
             }
             Some(Ok(StatusReport::UnsupportedSchema(_))) => {
                 let running = self.ready.probe_ready() != AgentStatus::NotDetected;
@@ -389,7 +430,7 @@ impl AgentProbe for HostStatusProbe {
             Some(Err(_)) | None => {
                 let ready = self.ready.probe_ready();
                 let running = ready != AgentStatus::NotDetected;
-                let installed = install.is_some() || self.locator.legacy_root().is_some();
+                let installed = install.is_some() || self.locator.leftover() != Leftover::None;
                 let status = match (installed, ready) {
                     (false, AgentStatus::NotDetected) => AgentStatus::NotInstalled,
                     (true, AgentStatus::NotDetected) => AgentStatus::Stopped {
@@ -405,7 +446,11 @@ impl AgentProbe for HostStatusProbe {
             }
         };
         self.observation.set(Observation {
-            legacy_install: install.is_none() && self.locator.legacy_root().is_some(),
+            leftover: if install.is_none() {
+                self.locator.leftover()
+            } else {
+                Leftover::None
+            },
             install,
             report,
             mullion_running,
@@ -474,6 +519,7 @@ fn run_probe_loop(
     probe: &dyn AgentProbe,
     shutdown: &AtomicBool,
     nudge: &AtomicBool,
+    burst: &AtomicU8,
     interval: Duration,
     mut on_change: impl FnMut(&AgentReport),
 ) {
@@ -481,7 +527,14 @@ fn run_probe_loop(
     while !shutdown.load(Ordering::SeqCst) {
         nudge.store(false, Ordering::SeqCst);
         let report = probe.probe();
-        let wait = if report.update_phase.is_some() {
+        let bursting = burst
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        let wait = if bursting {
+            interval.min(BURST_INTERVAL)
+        } else if report.update_phase.is_some() {
             interval.min(UPDATING_INTERVAL)
         } else {
             interval
@@ -509,6 +562,7 @@ struct Inner<R: Runtime> {
     current: Mutex<AgentReport>,
     shutdown: AtomicBool,
     nudge: AtomicBool,
+    burst: AtomicU8,
     worker: Mutex<Option<JoinHandle<()>>>,
     blocking_shutdown: Mutex<()>,
 }
@@ -542,6 +596,7 @@ impl<R: Runtime> AgentStatusSource<R> {
             current: Mutex::new(initial),
             shutdown: AtomicBool::new(false),
             nudge: AtomicBool::new(false),
+            burst: AtomicU8::new(0),
             worker: Mutex::new(None),
             blocking_shutdown: Mutex::new(()),
         }))
@@ -563,15 +618,23 @@ impl<R: Runtime> AgentStatusSource<R> {
                 source.0.probe.as_ref(),
                 &source.0.shutdown,
                 &source.0.nudge,
+                &source.0.burst,
                 PROBE_INTERVAL,
                 |report| source.set(report.clone()),
             )
         }));
     }
 
-    /// Probes again now (after pairing, or starting an update).
+    /// Probes again now (after starting an update).
     pub fn refresh(&self) {
         self.0.nudge.store(true, Ordering::SeqCst);
+    }
+
+    /// Probes now, then every couple of seconds for a little while (after a
+    /// pairing, while the agent's channel comes up).
+    pub fn refresh_burst(&self) {
+        self.0.burst.store(BURST_PROBES, Ordering::SeqCst);
+        self.refresh();
     }
 
     pub fn report(&self) -> AgentReport {
@@ -902,6 +965,34 @@ mod tests {
     }
 
     #[test]
+    fn an_update_phase_unchanged_for_30_minutes_is_stale() {
+        let start = Instant::now();
+        let mut seen = None;
+        assert!(!phase_is_stale(&mut seen, Some("downloading"), start));
+        assert!(!phase_is_stale(
+            &mut seen,
+            Some("downloading"),
+            start + STALE_UPDATE_PHASE - Duration::from_secs(1)
+        ));
+        assert!(phase_is_stale(
+            &mut seen,
+            Some("downloading"),
+            start + STALE_UPDATE_PHASE
+        ));
+        // A new phase is progress: its clock starts over.
+        let later = start + STALE_UPDATE_PHASE;
+        assert!(!phase_is_stale(&mut seen, Some("installing"), later));
+        assert!(!phase_is_stale(
+            &mut seen,
+            Some("installing"),
+            later + Duration::from_secs(60)
+        ));
+        // Idle resets it.
+        assert!(!phase_is_stale(&mut seen, None, later));
+        assert_eq!(seen, None);
+    }
+
+    #[test]
     fn new_labels() {
         assert_eq!(
             AgentStatus::NotInstalled.label(),
@@ -1019,6 +1110,7 @@ mod tests {
                     probe.as_ref(),
                     &shutdown,
                     &AtomicBool::new(false),
+                    &AtomicU8::new(0),
                     Duration::from_millis(10),
                     |report| changes.lock().unwrap().push(report.status.clone()),
                 )
@@ -1059,11 +1151,50 @@ mod tests {
             &probe,
             &shutdown,
             &AtomicBool::new(false),
+            &AtomicU8::new(0),
             Duration::from_secs(60),
             |_| {},
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         stopper.join().unwrap();
+    }
+
+    #[test]
+    fn a_burst_probes_quickly_then_returns_to_the_interval() {
+        let probe = Arc::new(Sequence {
+            calls: AtomicUsize::new(0),
+        });
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let burst = Arc::new(AtomicU8::new(3));
+        let worker = {
+            let (probe, shutdown, burst) = (probe.clone(), shutdown.clone(), burst.clone());
+            thread::spawn(move || {
+                // BURST_INTERVAL is 2 s; an hour-long interval shows the
+                // burst is what paces these probes.
+                run_probe_loop(
+                    probe.as_ref(),
+                    &shutdown,
+                    &AtomicBool::new(false),
+                    &burst,
+                    Duration::from_secs(3600),
+                    |_| {},
+                )
+            })
+        };
+        let started = Instant::now();
+        while probe.calls.load(Ordering::SeqCst) < 3 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Three probes in three bursts' time, then the long interval.
+        while burst.load(Ordering::SeqCst) > 0 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(2500));
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 4);
+        shutdown.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
     }
 
     #[test]
@@ -1080,6 +1211,7 @@ mod tests {
                     probe.as_ref(),
                     &shutdown,
                     &nudge,
+                    &AtomicU8::new(0),
                     Duration::from_secs(60),
                     |_| {},
                 )
