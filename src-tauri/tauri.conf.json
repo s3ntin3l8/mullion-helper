@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mullion Helper",
+  "productName": "Mullion",
   "version": "0.1.19",
   "identifier": "com.s3ntin3l8.mullion-helper",
   "build": {
@@ -12,7 +12,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "Mullion Helper",
+        "title": "Mullion",
         "width": 680,
         "height": 760,
         "minWidth": 420,

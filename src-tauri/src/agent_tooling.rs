@@ -136,10 +136,10 @@ pub trait AgentTooling: Send + Sync {
 }
 
 pub const TOO_OLD: &str =
-    "This version of Mullion can't add this computer from the Helper. Update Mullion to pair from the Helper.";
+    "This version of Mullion can't add this computer from the tray. Update Mullion to pair from the tray.";
 pub const PRIMARY: &str =
     "This computer runs a Mullion server, so it can't be added to another one as a host.";
-pub const NOT_FOUND: &str = "Mullion is running on this computer, but the Helper can't find its install. Name its folder as \"mullionHome\" in the Helper's mullion.json (see the README), then try again.";
+pub const NOT_FOUND: &str = "Mullion is running on this computer, but the tray can't find its install. Name its folder as \"mullionHome\" in the tray's mullion.json (see the README), then try again.";
 /// The note from the code-signing issue (#6): Mullion's programs are unsigned.
 pub const UNSIGNED_NOTE: &str = "Mullion's programs aren't code-signed yet, so macOS Gatekeeper or Windows SmartScreen may block them the first time. Allow them, then try again.";
 
@@ -216,7 +216,7 @@ fn says_paired_host(detail: &str) -> bool {
     detail.trim_start().starts_with("==> paired host ")
 }
 
-pub const INSTALLER_TOO_OLD: &str = "The Mullion installer that is published right now is older than this Helper and can't be run by it yet. Install Mullion with the command shown in Mullion (Settings → Hosts → Add host), then open the link again.";
+pub const INSTALLER_TOO_OLD: &str = "The Mullion installer that is published right now is older than this tray app and can't be run by it yet. Install Mullion with the command shown in Mullion (Settings → Hosts → Add host), then open the link again.";
 
 /// `install.sh`'s line when an identity exists and the code goes unused.
 fn says_already_paired(detail: &str) -> bool {
@@ -807,13 +807,13 @@ pub fn select(
         }
         Some(Ok(StatusReport::UnsupportedSchema(_))) => Selection::Blocked(TOO_OLD.into()),
         Some(Err(error)) => Selection::Blocked(format!(
-            "The Helper couldn't ask Mullion about this computer ({error}). Update or reinstall Mullion, then try again."
+            "The Mullion tray couldn't ask Mullion about this computer ({error}). Update or reinstall Mullion, then try again."
         )),
         Some(Ok(StatusReport::Known(_))) | None => Selection::HostCli(cli),
     }
 }
 
-const UNVERIFIED: &str = "Mullion was installed, but the Helper couldn't check that this computer was added. Check the Hosts list in Mullion — don't use the code again.";
+const UNVERIFIED: &str = "Mullion was installed, but the tray couldn't check that this computer was added. Check the Hosts list in Mullion — don't use the code again.";
 const INSTALLED_NOT_ADDED: &str = "Mullion was installed, but this computer wasn't added to the server yet. Confirm to try again; if Mullion says the code is used or expired, generate a new one.";
 
 /// After the installer exited 0: what the fresh install's `status` says.
@@ -997,7 +997,7 @@ impl AgentTooling for DeferredTooling {
         match self.0.get() {
             Some(tooling) => tooling.pair(origin, code, replace_existing, progress),
             None => Err(ToolingError::NotAvailable {
-                reason: "Mullion Helper is still starting. Try again in a moment.".into(),
+                reason: "Mullion is still starting. Try again in a moment.".into(),
             }),
         }
     }

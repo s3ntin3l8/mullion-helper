@@ -39,5 +39,5 @@ export const api = {
   // value the Rust side reads for the log filename (see diagnostics_path).
   // Falls back to the literal outside Tauri rather than null: this feeds
   // a label, not a lookup path, so there's nothing to silently skip.
-  appName: () => inTauri ? getName() : Promise.resolve("Mullion Helper"),
+  appName: () => inTauri ? getName() : Promise.resolve("Mullion"),
 };

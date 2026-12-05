@@ -6,7 +6,7 @@ import type { AgentStatus, HostPairingView, ToolingStep } from "./types";
 
 // Wording note: this flow is always "add this computer to Mullion". The SSH
 // bridge below already uses "pairing payload" for something different.
-export const BLOCKED_COPY = "Mullion Helper can't add this computer by itself right now:";
+export const BLOCKED_COPY = "Mullion can't add this computer by itself right now:";
 export const EXPIRED_COPY = "This pairing link expired. Generate a new code in Mullion and open the link again.";
 export const UNSIGNED_COPY = "Mullion's programs aren't code-signed yet, so macOS Gatekeeper or Windows SmartScreen may ask before they run the first time.";
 export const DONE_COPY = "This computer was added to the Mullion server at";

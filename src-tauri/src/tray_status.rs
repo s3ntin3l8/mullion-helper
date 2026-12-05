@@ -217,10 +217,7 @@ impl<R: Runtime> TrayStatus<R> {
         let label = *self.0.bridge_label.lock().expect("label mutex poisoned");
         let agent = AgentAttention::from_u8(self.0.agent.load(Ordering::SeqCst));
         if let Some(tray) = self.0.app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_tooltip(Some(format!(
-                "Mullion Helper — {label}{}",
-                agent.tooltip_suffix()
-            )));
+            let _ = tray.set_tooltip(Some(format!("Mullion — {label}{}", agent.tooltip_suffix())));
         }
     }
 

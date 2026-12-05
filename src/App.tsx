@@ -78,7 +78,7 @@ export function App() {
   const [diagnosticsPath, setDiagnosticsPath] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
-  const [appName, setAppName] = useState("Mullion Helper");
+  const [appName, setAppName] = useState("Mullion");
   const [agentCandidates, setAgentCandidates] = useState<AgentCandidate[]>([]);
   const [autoDetectChosenPath, setAutoDetectChosenPath] = useState<string | null>(null);
   const [manualCustomSocket, setManualCustomSocket] = useState(false);
@@ -222,7 +222,7 @@ export function App() {
     await perform(async () => {
       const result = await api.checkForUpdates();
       setUpdate(availableUpdate(result));
-      setNotice(infoNotice(result.available ? `Version ${result.version} is available.` : "Mullion Helper is up to date."));
+      setNotice(infoNotice(result.available ? `Version ${result.version} is available.` : "The Mullion tray is up to date."));
     });
   }
 
@@ -248,7 +248,7 @@ export function App() {
     <button disabled={busy || !payload.trim()} onClick={() => void pair()}>{busy ? "Pairing…" : "Pair and start"}</button>
   </>;
   return <main className="shell">
-    <header><BrandMark /><div><h1>Mullion Helper</h1><p>Your local SSH-agent bridge</p></div></header>
+    <header><BrandMark /><div><h1>Mullion</h1><p>Your local SSH-agent bridge</p></div></header>
     <HostPairing busy={busy} run={perform} />
     <section className="status-card" aria-live="polite">
       <span className={`orb ${status?.state ?? "starting"}${escalatedReconnect ? " escalated" : ""}`} />
