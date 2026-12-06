@@ -9,6 +9,9 @@
 //! login" as off, and toggling it would add a second entry. This replaces the
 //! old entry with one under the new name instead of duplicating it.
 
+// The plist sync is only called on macOS; it is compiled and tested everywhere.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 /// The product name every release before the rename shipped under. Only used
 /// to find what those releases left behind.
 pub const LEGACY_PRODUCT_NAME: &str = "Mullion Helper";
@@ -129,6 +132,177 @@ pub fn migrate_legacy_entry<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
+/// The LaunchAgent plist, abstracted like [`LaunchEntry`] so the path check
+/// is testable without `~/Library/LaunchAgents`.
+pub trait PlistFile {
+    /// `None` when the file does not exist or cannot be read.
+    fn read(&self) -> Option<String>;
+    fn write(&self, contents: &str) -> Result<(), String>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SyncOutcome {
+    /// Launch at login is off (for the LaunchAgent that includes "the plist
+    /// does not exist"); nothing is ever created.
+    Disabled,
+    /// Running from a disk image or a translocated copy: the path will not
+    /// exist at the next login, so the plist is left alone.
+    TransientPath,
+    /// `ProgramArguments[0]` already is the running executable.
+    InSync,
+    /// The plist pointed elsewhere and now points at the running executable.
+    Rewritten,
+    /// The plist exists but could not be read or parsed; it was re-created
+    /// by the autostart plugin.
+    Recreated,
+    Failed(String),
+}
+
+/// Keeps the macOS LaunchAgent pointing at the running bundle. The plugin
+/// records the app's path once, when launch at login is enabled, so moving
+/// or renaming the bundle would otherwise break it silently. Other
+/// `ProgramArguments` (`--background`) are left as they are.
+pub fn sync_program_path(entry: &dyn LaunchEntry, plist: &dyn PlistFile, exe: &str) -> SyncOutcome {
+    if !entry.is_enabled().unwrap_or(false) {
+        return SyncOutcome::Disabled;
+    }
+    if is_transient_path(exe) {
+        return SyncOutcome::TransientPath;
+    }
+    let Some(contents) = plist.read() else {
+        return recreate(entry);
+    };
+    match first_program_argument(&contents) {
+        Some(current) if current == exe => SyncOutcome::InSync,
+        Some(_) => match replace_first_program_argument(&contents, exe) {
+            Some(updated) => match plist.write(&updated) {
+                Ok(()) => SyncOutcome::Rewritten,
+                Err(error) => SyncOutcome::Failed(error),
+            },
+            None => recreate(entry),
+        },
+        None => recreate(entry),
+    }
+}
+
+/// Mounted disk images and Gatekeeper's randomized read-only copies.
+pub(crate) fn is_transient_path(exe: &str) -> bool {
+    exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/")
+}
+
+fn recreate(entry: &dyn LaunchEntry) -> SyncOutcome {
+    match entry.enable() {
+        Ok(()) => SyncOutcome::Recreated,
+        Err(error) => SyncOutcome::Failed(error),
+    }
+}
+
+/// Byte range of the first `<string>` value inside `ProgramArguments`.
+fn program_argument_span(plist: &str) -> Option<(usize, usize)> {
+    let key = plist.find("<key>ProgramArguments</key>")?;
+    let array = key + plist[key..].find("<array>")?;
+    let open = array + plist[array..].find("<string>")? + "<string>".len();
+    let close = open + plist[open..].find("</string>")?;
+    // A `<string>` after the array's end belongs to another key.
+    if plist[array..open].contains("</array>") {
+        return None;
+    }
+    Some((open, close))
+}
+
+fn first_program_argument(plist: &str) -> Option<String> {
+    let (open, close) = program_argument_span(plist)?;
+    Some(xml_unescape(&plist[open..close]))
+}
+
+fn replace_first_program_argument(plist: &str, exe: &str) -> Option<String> {
+    let (open, close) = program_argument_span(plist)?;
+    Some(format!(
+        "{}{}{}",
+        &plist[..open],
+        xml_escape(exe),
+        &plist[close..]
+    ))
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn xml_unescape(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+#[cfg(target_os = "macos")]
+struct LaunchAgentPlist(std::path::PathBuf);
+
+#[cfg(target_os = "macos")]
+impl PlistFile for LaunchAgentPlist {
+    fn read(&self) -> Option<String> {
+        std::fs::read_to_string(&self.0).ok()
+    }
+    fn write(&self, contents: &str) -> Result<(), String> {
+        // Temp file + same-directory rename, so a crash never leaves launchd
+        // a truncated plist.
+        let temp = self.0.with_extension("plist.tmp");
+        std::fs::write(&temp, contents)
+            .and_then(|()| std::fs::rename(&temp, &self.0))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&temp);
+                error.to_string()
+            })
+    }
+}
+
+/// Applies [`sync_program_path`] to the real LaunchAgent for `exe`. Cheap, so
+/// it runs on every launch. A no-op outside macOS.
+#[cfg(target_os = "macos")]
+pub fn sync_launch_agent_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>, exe: &std::path::Path) {
+    use tauri_plugin_autostart::ManagerExt;
+
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let plist = LaunchAgentPlist(
+        std::path::Path::new(&home)
+            .join("Library/LaunchAgents")
+            .join(format!("{}.plist", app.package_info().name)),
+    );
+    let current = app.autolaunch();
+    match sync_program_path(
+        &CurrentEntry(current.inner()),
+        &plist,
+        &exe.display().to_string(),
+    ) {
+        SyncOutcome::Disabled | SyncOutcome::InSync => {}
+        SyncOutcome::TransientPath => {
+            log::info!("not updating launch at login: running from a temporary location")
+        }
+        SyncOutcome::Rewritten => log::info!("launch at login now points at {}", exe.display()),
+        SyncOutcome::Recreated => {
+            log::info!("re-created the launch-at-login entry for {}", exe.display())
+        }
+        SyncOutcome::Failed(error) => {
+            log::warn!("could not update the launch-at-login path: {error}")
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sync_launch_agent_path<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    _exe: &std::path::Path,
+) {
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +415,140 @@ mod tests {
             Outcome::LegacyNotRemoved("disable failed".into())
         );
         assert!(current.enabled.get());
+    }
+
+    struct FakePlist {
+        contents: RefCell<Option<String>>,
+        writes: Cell<u32>,
+        write_fails: bool,
+    }
+
+    impl FakePlist {
+        fn with(contents: Option<&str>) -> Self {
+            Self {
+                contents: RefCell::new(contents.map(str::to_owned)),
+                writes: Cell::new(0),
+                write_fails: false,
+            }
+        }
+    }
+
+    impl PlistFile for FakePlist {
+        fn read(&self) -> Option<String> {
+            self.contents.borrow().clone()
+        }
+        fn write(&self, contents: &str) -> Result<(), String> {
+            if self.write_fails {
+                return Err("read-only".into());
+            }
+            self.writes.set(self.writes.get() + 1);
+            *self.contents.borrow_mut() = Some(contents.to_owned());
+            Ok(())
+        }
+    }
+
+    fn plist_for(exe: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>Mullion</string>\n<key>ProgramArguments</key>\n<array>\n<string>{exe}</string>\n<string>--background</string>\n</array>\n<key>RunAtLoad</key><true/></dict></plist>"
+        )
+    }
+
+    const OLD: &str = "/Applications/Mullion Helper.app/Contents/MacOS/mullion-helper";
+    const NEW: &str = "/Applications/Mullion.app/Contents/MacOS/mullion-helper";
+
+    #[test]
+    fn a_matching_plist_is_not_written() {
+        let (entry, plist) = (Fake::enabled(), FakePlist::with(Some(&plist_for(NEW))));
+        assert_eq!(sync_program_path(&entry, &plist, NEW), SyncOutcome::InSync);
+        assert_eq!(plist.writes.get(), 0);
+        assert!(entry.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_stale_path_is_rewritten_and_keeps_the_other_arguments() {
+        let (entry, plist) = (Fake::enabled(), FakePlist::with(Some(&plist_for(OLD))));
+        assert_eq!(
+            sync_program_path(&entry, &plist, NEW),
+            SyncOutcome::Rewritten
+        );
+        assert_eq!(
+            plist.contents.borrow().as_deref(),
+            Some(plist_for(NEW).as_str())
+        );
+        assert!(entry.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn paths_with_xml_metacharacters_round_trip() {
+        let exe = "/Applications/R&D <x>.app/Contents/MacOS/mullion-helper";
+        let (entry, plist) = (Fake::enabled(), FakePlist::with(Some(&plist_for(OLD))));
+        assert_eq!(
+            sync_program_path(&entry, &plist, exe),
+            SyncOutcome::Rewritten
+        );
+        let written = plist.contents.borrow().clone().unwrap();
+        assert_eq!(first_program_argument(&written).as_deref(), Some(exe));
+        assert_eq!(sync_program_path(&entry, &plist, exe), SyncOutcome::InSync);
+    }
+
+    #[test]
+    fn a_missing_plist_means_launch_at_login_is_off_and_is_never_created() {
+        // The plugin reports "enabled" as "the plist exists", so a missing
+        // plist reads as disabled.
+        let (entry, plist) = (Fake::default(), FakePlist::with(None));
+        assert_eq!(
+            sync_program_path(&entry, &plist, NEW),
+            SyncOutcome::Disabled
+        );
+        assert!(entry.calls.borrow().is_empty());
+        assert_eq!(plist.writes.get(), 0);
+    }
+
+    #[test]
+    fn a_disk_image_or_translocated_path_never_rewrites_the_plist() {
+        for exe in [
+            "/Volumes/Mullion/Mullion.app/Contents/MacOS/mullion-helper",
+            "/private/var/folders/x/AppTranslocation/ABC/d/Mullion.app/Contents/MacOS/mullion-helper",
+        ] {
+            let (entry, plist) = (Fake::enabled(), FakePlist::with(Some(&plist_for(NEW))));
+            assert_eq!(sync_program_path(&entry, &plist, exe), SyncOutcome::TransientPath);
+            assert_eq!(plist.writes.get(), 0);
+            assert!(entry.calls.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_unparseable_plist_is_recreated() {
+        let (entry, plist) = (Fake::enabled(), FakePlist::with(Some("bplist00\u{1}")));
+        assert_eq!(
+            sync_program_path(&entry, &plist, NEW),
+            SyncOutcome::Recreated
+        );
+    }
+
+    #[test]
+    fn launch_at_login_off_never_creates_or_writes() {
+        for contents in [None, Some(plist_for(OLD))] {
+            let (entry, plist) = (Fake::default(), FakePlist::with(contents.as_deref()));
+            assert_eq!(
+                sync_program_path(&entry, &plist, NEW),
+                SyncOutcome::Disabled
+            );
+            assert_eq!(plist.writes.get(), 0);
+            assert!(entry.calls.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_reported() {
+        let entry = Fake::enabled();
+        let plist = FakePlist {
+            write_fails: true,
+            ..FakePlist::with(Some(&plist_for(OLD)))
+        };
+        assert_eq!(
+            sync_program_path(&entry, &plist, NEW),
+            SyncOutcome::Failed("read-only".into())
+        );
     }
 }

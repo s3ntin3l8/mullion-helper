@@ -1,6 +1,7 @@
 mod agent_status;
 mod agent_tooling;
 mod autostart_rename;
+mod bundle_rename;
 mod child_run;
 mod connection_settings;
 mod headless_process;
@@ -782,9 +783,16 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
+            // First, before anything holds a path into the bundle: on an
+            // upgraded install this renames it and relaunches (never returns).
+            bundle_rename::rename_and_relaunch();
+
             // Before the settings window can read "Launch at login": it
             // only sees the entry under the current product name.
             autostart_rename::migrate_legacy_entry(app.handle());
+            if let Ok(exe) = std::env::current_exe() {
+                autostart_rename::sync_launch_agent_path(app.handle(), &exe);
+            }
 
             let data_dir = app.path().app_data_dir()?;
             let observation = SharedObservation::default();
