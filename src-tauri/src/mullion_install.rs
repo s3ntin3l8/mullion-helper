@@ -100,6 +100,16 @@ pub fn default_install_root() -> Option<PathBuf> {
 #[serde(rename_all = "camelCase")]
 struct HelperConfig {
     mullion_home: Option<String>,
+    dashboard_url: Option<String>,
+}
+
+/// The optional `dashboardUrl` in the Helper's own `mullion.json`: where
+/// "Open dashboard" goes instead of what the agent reports. Returned as
+/// written (the caller validates it); `None` when the file or key is absent.
+pub fn configured_dashboard_url(data_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(data_dir.join(CONFIG_FILE)).ok()?;
+    let config: HelperConfig = serde_json::from_str(&text).ok()?;
+    config.dashboard_url
 }
 
 fn configured_home(data_dir: &Path) -> Option<PathBuf> {

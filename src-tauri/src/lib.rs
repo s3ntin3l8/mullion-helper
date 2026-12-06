@@ -799,6 +799,7 @@ pub fn run() {
             let locator = Locator::for_data_dir(&data_dir);
             setup_tooling.set(agent_tooling::local(&data_dir, observation.clone()));
             app.manage(locator.clone());
+            let probe_data_dir = data_dir.clone();
             app.state::<HostPairing>().log_tooling_availability();
             let consumed_links = link_delivery::ConsumedLinks::new(&data_dir);
             let pending_migration = migration::import_legacy_credential(&data_dir);
@@ -942,11 +943,14 @@ pub fn run() {
             let agent_status = AgentStatusSource::new(
                 app.handle().clone(),
                 agent_status_item,
-                Box::new(agent_status::HostStatusProbe::new(
-                    locator,
-                    ReadyEndpointProbe::default(),
-                    observation,
-                )),
+                Box::new(
+                    agent_status::HostStatusProbe::new(
+                        locator,
+                        ReadyEndpointProbe::default(),
+                        observation,
+                    )
+                    .with_data_dir(probe_data_dir),
+                ),
                 Box::new(on_agent_report),
             );
 

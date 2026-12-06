@@ -85,6 +85,20 @@ default install root — `%LOCALAPPDATA%\Mullion` on Windows, `~/opt/mullion` on
 macOS/Linux, which is also where the tray's own installer run puts Mullion;
 and on macOS/Linux, `~/opt/mullion-agent`.
 
+**Opening the dashboard on a public URL.** "Open dashboard" opens the
+`dashboardUrl` Mullion reports, which for an agent is its primary origin
+(often a direct `ip:port`). To open a public address instead, add
+`dashboardUrl` to the same `mullion.json`:
+
+```json
+{ "dashboardUrl": "https://mullion.example.com" }
+```
+
+It must be an `http` or `https` URL; anything else (or an empty value) is
+ignored with a warning in the log. Only the "Open dashboard" target changes:
+the status line still shows the origin the agent reports. The file is read on
+every status check, so no restart is needed.
+
 **Status.** Every minute (and right after pairing or starting an update) the tray asks `mullion-host status --json` and
 shows the result in the tray menu and the window: not installed, not added to
 a server yet, connected to / disconnected from `<server>`, running sessions and
