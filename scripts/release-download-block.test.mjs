@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  addDownloadBlock, BLOCK_END, BLOCK_START, downloadBlock, STABLE_ASSETS, stripDownloadBlock,
+  addDownloadBlock, BLOCK_END, BLOCK_START, downloadBlock, ALIAS_ASSETS, STABLE_ASSETS, stripDownloadBlock,
 } from "./release-download-block.mjs";
 
 const NOTES = "## [0.1.17](https://x/compare/a...b) (2026-12-01)\n\n### Bug Fixes\n\n* fix a thing ([#1](https://x/1))\n";
@@ -14,8 +14,10 @@ describe("release download block", () => {
     const body = addDownloadBlock(NOTES);
     expect(body.startsWith(`${BLOCK_START}\n## Download\n`)).toBe(true);
     expect(body.endsWith(`${BLOCK_END}\n\n${NOTES}`)).toBe(true);
-    expect(body).toContain("https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-setup-x64.exe");
-    expect(body).toContain("https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-arm64.dmg");
+    expect(body).toContain("[Mullion for Windows (x64)](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-setup-x64.exe)");
+    expect(body).toContain("[Mullion for macOS (Apple silicon)](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-arm64.dmg)");
+    expect(body).toContain("The Mullion desktop app");
+    expect(body).not.toContain("latest/download/mullion-helper-");
     expect(body).toMatch(/ad-hoc signed.*unsigned/);
   });
 
@@ -57,7 +59,7 @@ describe("release download block", () => {
 
   it("links a fork's own releases when given its repository", () => {
     const body = addDownloadBlock(NOTES, "someone/fork");
-    expect(body).toContain("https://github.com/someone/fork/releases/latest/download/mullion-helper-arm64.dmg");
+    expect(body).toContain("https://github.com/someone/fork/releases/latest/download/mullion-arm64.dmg");
     expect(body).not.toContain("s3ntin3l8");
     expect(stripDownloadBlock(body)).toBe(NOTES);
   });
@@ -65,12 +67,23 @@ describe("release download block", () => {
   // The stable names are linked from the Mullion dashboard and release notes;
   // the workflow, the README and the release block must all agree on them.
   it("keeps the stable asset names in sync with the workflow and README", () => {
-    expect(STABLE_ASSETS).toEqual({ windows: "mullion-helper-setup-x64.exe", macos: "mullion-helper-arm64.dmg" });
+    expect(STABLE_ASSETS).toEqual({ windows: "mullion-setup-x64.exe", macos: "mullion-arm64.dmg" });
+    expect(ALIAS_ASSETS).toEqual({ windows: "mullion-helper-setup-x64.exe", macos: "mullion-helper-arm64.dmg" });
     const workflow = fs.readFileSync(".github/workflows/release-please.yml", "utf8");
     const readme = fs.readFileSync("README.md", "utf8");
     for (const name of Object.values(STABLE_ASSETS)) {
       expect(workflow).toContain(`stable_name: ${name}`);
+    }
+    // The README keeps linking the alias names until a release that carries
+    // the new ones exists (v0.1.20 and earlier only have `mullion-helper-*`).
+    for (const name of Object.values(ALIAS_ASSETS)) {
       expect(readme).toContain(`releases/latest/download/${name}`);
     }
+    // Old names stay uploaded as aliases (published release notes link them)
+    // and are uploaded alongside the stable copy.
+    for (const name of Object.values(ALIAS_ASSETS)) {
+      expect(workflow).toContain(`alias_name: ${name}`);
+    }
+    expect(workflow).toMatch(/gh release upload "\$TAG" "stable-installer\/\$STABLE_NAME" "stable-installer\/\$ALIAS_NAME"/);
   });
 });
