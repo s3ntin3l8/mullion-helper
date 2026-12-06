@@ -462,6 +462,10 @@ impl HostStatusProbe {
 impl AgentProbe for HostStatusProbe {
     fn probe(&self) -> AgentReport {
         let install = self.locator.find();
+        if install.is_some() {
+            // Found again: a later disappearance logs afresh.
+            self.missing_record_logged.store(false, Ordering::Relaxed);
+        }
         let report = install
             .as_ref()
             .and_then(|install| install.host_cli())
@@ -508,7 +512,8 @@ impl AgentProbe for HostStatusProbe {
                             self.locator.candidates_text()
                         );
                     }
-                } else {
+                } else if !running {
+                    // Nothing answering: the next time it does is a new occurrence.
                     self.missing_record_logged.store(false, Ordering::Relaxed);
                 }
                 (agent, running)
