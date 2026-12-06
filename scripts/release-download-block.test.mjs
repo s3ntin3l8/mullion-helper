@@ -79,6 +79,7 @@ describe("release download block", () => {
     for (const name of Object.values(STABLE_ASSETS)) {
       expect(readme).toContain(`releases/latest/download/${name}`);
     }
+    expect(readme).not.toContain("releases/latest/download/mullion-helper-");
     // Old names stay uploaded as aliases (published release notes link them)
     // and are uploaded alongside the stable copy.
     for (const name of Object.values(ALIAS_ASSETS)) {

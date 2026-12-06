@@ -202,7 +202,7 @@ Releases up to 0.1.x shipped as **Mullion Helper**; the app is now named
 **Mullion**. Only the product name changed: the bundle identifier
 (`com.s3ntin3l8.mullion-helper`), and with it settings, the paired bridge
 credential, the updater and the `mullion://` registration, carry over, and
-releases from the one after 0.1.20 publish `mullion-arm64.dmg` /
+releases from 0.1.21 publish `mullion-arm64.dmg` /
 `mullion-setup-x64.exe` as the download names above; the older
 `mullion-helper-arm64.dmg` / `mullion-helper-setup-x64.exe` names are kept as
 aliases of them.
