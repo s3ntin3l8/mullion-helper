@@ -459,6 +459,11 @@ fn on_agent_report(app: &tauri::AppHandle, report: &AgentReport) {
     if let Some(item) = app.try_state::<DashboardItem>() {
         let _ = item.0.set_enabled(report.dashboard_url.is_some());
     }
+    if let Some(item) = app.try_state::<AddHostItem>() {
+        let (text, enabled) = report.add_host_menu();
+        let _ = item.0.set_text(text);
+        let _ = item.0.set_enabled(enabled);
+    }
     if let Some(menu) = app.try_state::<UpdateMenu>() {
         let (text, enabled) = mullion_update_menu(report);
         let _ = menu.mullion.set_text(text);
@@ -471,6 +476,7 @@ fn on_agent_report(app: &tauri::AppHandle, report: &AgentReport) {
 }
 
 struct DashboardItem(MenuItem<tauri::Wry>);
+struct AddHostItem(MenuItem<tauri::Wry>);
 
 #[tauri::command]
 fn diagnostics_path(app: tauri::AppHandle) -> Result<String, String> {
@@ -935,6 +941,7 @@ pub fn run() {
             let tray_status =
                 tray_status::TrayStatus::new(app.handle().clone(), status_item, &initial_status);
             app.manage(DashboardItem(open_dashboard_item.clone()));
+            app.manage(AddHostItem(add_host_item.clone()));
             app.manage(UpdateMenu {
                 helper: helper_update_item,
                 mullion: mullion_update_item,

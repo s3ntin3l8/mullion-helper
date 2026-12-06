@@ -89,6 +89,9 @@ pub enum AgentStatus {
     UpdateMullion,
 }
 
+/// Shown when only `/ready` answered; same wording as `UpdateMullion`.
+const FALLBACK_HINT: &str = "update Mullion to show its server and version here";
+
 fn sessions_text(sessions: Option<u64>) -> String {
     match sessions {
         Some(1) => " (1 session)".into(),
@@ -173,8 +176,45 @@ impl AgentReport {
         let label = self.status.label();
         match &self.version {
             Some(version) => format!("{label} · v{version}"),
+            // Only the `/ready` fallback ends up here: say why there is no
+            // server or version.
+            None if self.is_ready_fallback() => format!("{label} · {FALLBACK_HINT}"),
             None => label,
         }
+    }
+
+    /// The status came from the `/ready` probe alone (no `mullion-host`
+    /// report), so the server and version are unknown.
+    fn is_ready_fallback(&self) -> bool {
+        matches!(
+            self.status,
+            AgentStatus::Running { .. } | AgentStatus::NotReady
+        )
+    }
+
+    /// The tray's "Add this computer to Mullion…" item: its text and whether
+    /// it is enabled. Disabled whenever the computer is (or may be) already
+    /// added: with a `/ready`-only report, or an agent too new for this
+    /// Helper to read, the Helper can't tell, so it doesn't offer the add.
+    pub fn add_host_menu(&self) -> (&'static str, bool) {
+        let enabled = match &self.status {
+            AgentStatus::NotDetected
+            | AgentStatus::NotInstalled
+            | AgentStatus::NotPaired { .. }
+            | AgentStatus::Stopped {
+                added_to_server: false,
+            } => true,
+            AgentStatus::Running { .. }
+            | AgentStatus::NotReady
+            | AgentStatus::UpdateMullion
+            | AgentStatus::Stopped {
+                added_to_server: true,
+            }
+            | AgentStatus::Connected { .. }
+            | AgentStatus::Disconnected { .. }
+            | AgentStatus::Primary { .. } => false,
+        };
+        ("Add this computer to Mullion…", enabled)
     }
 
     /// The tray menu's "Update Mullion" line, when there is one.
@@ -839,6 +879,98 @@ mod tests {
         assert_eq!(classify(b"garbage"), AgentStatus::NotDetected);
     }
 
+    const ADD: &str = "Add this computer to Mullion…";
+    const HINT: &str = "update Mullion to show its server and version here";
+
+    fn menu(status: AgentStatus) -> (String, &'static str, bool) {
+        let report = AgentReport::bare(status);
+        let (text, enabled) = report.add_host_menu();
+        (report.label(), text, enabled)
+    }
+
+    #[test]
+    fn fallback_running_says_detail_needs_newer_mullion_and_disables_add() {
+        let (label, text, enabled) = menu(AgentStatus::Running { sessions: 1 });
+        assert_eq!(
+            label,
+            format!("Mullion on this computer: running (1 session) · {HINT}")
+        );
+        assert_eq!((text, enabled), (ADD, false));
+    }
+
+    #[test]
+    fn fallback_not_ready_says_detail_needs_newer_mullion_and_disables_add() {
+        let (label, text, enabled) = menu(AgentStatus::NotReady);
+        assert_eq!(
+            label,
+            format!("Mullion on this computer: starting · {HINT}")
+        );
+        assert_eq!((text, enabled), (ADD, false));
+    }
+
+    #[test]
+    fn not_paired_keeps_add_enabled() {
+        let (label, text, enabled) = menu(AgentStatus::NotPaired { sessions: None });
+        assert_eq!(label, "Mullion on this computer: not added to a server yet");
+        assert_eq!((text, enabled), (ADD, true));
+    }
+
+    #[test]
+    fn connected_disables_add() {
+        let (label, text, enabled) = menu(AgentStatus::Connected {
+            primary: Some("https://m.example".into()),
+            sessions: None,
+        });
+        assert_eq!(
+            label,
+            "Mullion on this computer: connected to https://m.example"
+        );
+        assert_eq!((text, enabled), (ADD, false));
+    }
+
+    #[test]
+    fn disconnected_disables_add() {
+        let (label, text, enabled) = menu(AgentStatus::Disconnected {
+            primary: None,
+            sessions: None,
+            channel: None,
+        });
+        assert_eq!(
+            label,
+            "Mullion on this computer: disconnected from its server"
+        );
+        assert_eq!((text, enabled), (ADD, false));
+    }
+
+    #[test]
+    fn primary_disables_add() {
+        let (_, text, enabled) = menu(AgentStatus::Primary {
+            running: true,
+            sessions: None,
+        });
+        assert_eq!((text, enabled), (ADD, false));
+    }
+
+    #[test]
+    fn update_mullion_disables_add() {
+        let (label, text, enabled) = menu(AgentStatus::UpdateMullion);
+        assert_eq!(
+            label,
+            "Mullion on this computer: update Mullion to show its status here"
+        );
+        assert_eq!((text, enabled), (ADD, false));
+    }
+
+    #[test]
+    fn host_report_with_version_has_no_fallback_hint() {
+        let mut report = AgentReport::bare(AgentStatus::Running { sessions: 1 });
+        report.version = Some("0.3.80".into());
+        assert_eq!(
+            report.label(),
+            "Mullion on this computer: running (1 session) · v0.3.80"
+        );
+    }
+
     #[test]
     fn labels_are_neutral() {
         assert_eq!(
@@ -864,7 +996,7 @@ mod tests {
         assert_eq!(view["sessions"], 2);
         assert_eq!(
             view["label"],
-            "Mullion on this computer: running (2 sessions)"
+            format!("Mullion on this computer: running (2 sessions) · {HINT}")
         );
         assert_eq!(view["has_dashboard"], false);
         assert_eq!(view["can_update"], false);
