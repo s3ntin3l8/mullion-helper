@@ -273,15 +273,8 @@ fn http_url(url: Option<&str>) -> Option<String> {
     matches!(parsed.scheme(), "http" | "https").then(|| parsed.to_string())
 }
 
-/// Reads `mullion-host status --json` (schema 1) as a report, with no
-/// dashboard override.
-#[cfg(test)]
-pub fn report_from_host_status(status: &HostStatus) -> AgentReport {
-    report_from_host_status_with(status, None)
-}
-
-/// As [`report_from_host_status`], with the user's `dashboardUrl` override
-/// from `mullion.json`. A valid http(s) override replaces the reported
+/// Reads `mullion-host status --json` (schema 1) as a report, with the
+/// user's `dashboardUrl` override from `mullion.json` (if any). A valid http(s) override replaces the reported
 /// dashboard URL (the "Open dashboard" target) and nothing else: the status
 /// line still names the origin the agent reports. An invalid one is ignored.
 pub fn report_from_host_status_with(
@@ -804,6 +797,10 @@ impl<R: Runtime> AgentStatusSource<R> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    fn report_from_host_status(status: &HostStatus) -> AgentReport {
+        report_from_host_status_with(status, None)
+    }
     use std::sync::atomic::AtomicUsize;
 
     fn serve_once(response: Vec<u8>) -> SocketAddr {

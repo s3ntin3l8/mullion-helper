@@ -96,26 +96,53 @@ pub fn default_install_root() -> Option<PathBuf> {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HelperConfig {
-    mullion_home: Option<String>,
-    dashboard_url: Option<String>,
+/// The Helper's own `mullion.json` as a JSON object. Each key is read and
+/// type-checked on its own, so a mistake in one never disables another. A
+/// file that exists but is not a JSON object is logged (the filename only,
+/// never its content) and treated as empty.
+fn warn_once(message: String) {
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if seen
+        .lock()
+        .expect("warn mutex poisoned")
+        .insert(message.clone())
+    {
+        log::warn!("{message}");
+    }
+}
+
+fn read_config(data_dir: &Path) -> Option<serde_json::Map<String, Value>> {
+    let text = std::fs::read_to_string(data_dir.join(CONFIG_FILE)).ok()?;
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(map)) => Some(map),
+        _ => {
+            warn_once(format!("ignoring {CONFIG_FILE}: not a JSON object"));
+            None
+        }
+    }
+}
+
+fn config_string(data_dir: &Path, key: &str) -> Option<String> {
+    match read_config(data_dir)?.get(key)? {
+        Value::String(text) => Some(text.clone()),
+        _ => {
+            warn_once(format!("ignoring `{key}` in {CONFIG_FILE}: not a string"));
+            None
+        }
+    }
 }
 
 /// The optional `dashboardUrl` in the Helper's own `mullion.json`: where
 /// "Open dashboard" goes instead of what the agent reports. Returned as
 /// written (the caller validates it); `None` when the file or key is absent.
 pub fn configured_dashboard_url(data_dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(data_dir.join(CONFIG_FILE)).ok()?;
-    let config: HelperConfig = serde_json::from_str(&text).ok()?;
-    config.dashboard_url
+    config_string(data_dir, "dashboardUrl")
 }
 
 fn configured_home(data_dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(data_dir.join(CONFIG_FILE)).ok()?;
-    let config: HelperConfig = serde_json::from_str(&text).ok()?;
-    let home = config.mullion_home?;
+    let home = config_string(data_dir, "mullionHome")?;
     let home = home.trim();
     if home.is_empty() {
         return None;
@@ -1091,6 +1118,29 @@ pub(crate) mod tests {
         assert_eq!(
             Locator::for_data_dir(&data).candidates.first(),
             default_install_root().as_ref()
+        );
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_bad_key_does_not_disable_the_other() {
+        let data = temp_dir("config-independent");
+        std::fs::write(
+            data.join(CONFIG_FILE),
+            r#"{"mullionHome": "/srv/mullion", "dashboardUrl": 8080}"#,
+        )
+        .unwrap();
+        assert_eq!(configured_dashboard_url(&data), None);
+        assert_eq!(configured_home(&data), Some(PathBuf::from("/srv/mullion")));
+        std::fs::write(
+            data.join(CONFIG_FILE),
+            r#"{"mullionHome": true, "dashboardUrl": "https://m.example.com"}"#,
+        )
+        .unwrap();
+        assert_eq!(configured_home(&data), None);
+        assert_eq!(
+            configured_dashboard_url(&data).as_deref(),
+            Some("https://m.example.com")
         );
         let _ = std::fs::remove_dir_all(data);
     }
