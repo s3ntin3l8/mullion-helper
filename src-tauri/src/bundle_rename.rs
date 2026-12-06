@@ -38,9 +38,7 @@ pub enum Outcome {
 /// `…/Mullion Helper.app/Contents/MacOS/<bin>` → `…/Mullion Helper.app`.
 fn bundle_of(exe: &Path) -> Option<&Path> {
     let bundle = exe.parent()?.parent()?.parent()?;
-    (exe.parent()?.file_name()? == "MacOS"
-        && bundle.join("Contents").file_name()? == "Contents"
-        && exe.parent()?.parent()?.file_name()? == "Contents")
+    (exe.parent()?.file_name()? == "MacOS" && exe.parent()?.parent()?.file_name()? == "Contents")
         .then_some(bundle)
 }
 

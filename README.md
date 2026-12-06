@@ -214,7 +214,8 @@ the stable download names above are unchanged.
 - **Launch at login** moves to the new name on the first launch after the
   update (re-enabled only if it was on); the old LaunchAgent or Run entry is
   removed. On macOS the LaunchAgent's recorded app path is also checked on
-  every launch and rewritten if the app was moved or renamed.
+  every launch and rewritten if the app was moved or renamed (not while
+  running from a disk image).
 - **Windows:** installs stay in `%LOCALAPPDATA%\Mullion Helper`, including
   fresh ones — `%LOCALAPPDATA%\Mullion` is the Mullion server's install
   directory. An upgrade replaces the old install in place and retires its

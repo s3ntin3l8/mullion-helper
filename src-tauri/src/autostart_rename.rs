@@ -142,14 +142,18 @@ pub trait PlistFile {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyncOutcome {
-    /// Launch at login is off; nothing is ever created.
+    /// Launch at login is off (for the LaunchAgent that includes "the plist
+    /// does not exist"); nothing is ever created.
     Disabled,
+    /// Running from a disk image or a translocated copy: the path will not
+    /// exist at the next login, so the plist is left alone.
+    TransientPath,
     /// `ProgramArguments[0]` already is the running executable.
     InSync,
     /// The plist pointed elsewhere and now points at the running executable.
     Rewritten,
-    /// Launch at login was on but the plist was missing or unparseable; it
-    /// was re-created by the autostart plugin.
+    /// The plist exists but could not be read or parsed; it was re-created
+    /// by the autostart plugin.
     Recreated,
     Failed(String),
 }
@@ -161,6 +165,9 @@ pub enum SyncOutcome {
 pub fn sync_program_path(entry: &dyn LaunchEntry, plist: &dyn PlistFile, exe: &str) -> SyncOutcome {
     if !entry.is_enabled().unwrap_or(false) {
         return SyncOutcome::Disabled;
+    }
+    if is_transient_path(exe) {
+        return SyncOutcome::TransientPath;
     }
     let Some(contents) = plist.read() else {
         return recreate(entry);
@@ -176,6 +183,11 @@ pub fn sync_program_path(entry: &dyn LaunchEntry, plist: &dyn PlistFile, exe: &s
         },
         None => recreate(entry),
     }
+}
+
+/// Mounted disk images and Gatekeeper's randomized read-only copies.
+fn is_transient_path(exe: &str) -> bool {
+    exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/")
 }
 
 fn recreate(entry: &dyn LaunchEntry) -> SyncOutcome {
@@ -238,7 +250,15 @@ impl PlistFile for LaunchAgentPlist {
         std::fs::read_to_string(&self.0).ok()
     }
     fn write(&self, contents: &str) -> Result<(), String> {
-        std::fs::write(&self.0, contents).map_err(|error| error.to_string())
+        // Temp file + same-directory rename, so a crash never leaves launchd
+        // a truncated plist.
+        let temp = self.0.with_extension("plist.tmp");
+        std::fs::write(&temp, contents)
+            .and_then(|()| std::fs::rename(&temp, &self.0))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&temp);
+                error.to_string()
+            })
     }
 }
 
@@ -263,6 +283,9 @@ pub fn sync_launch_agent_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>, exe:
         &exe.display().to_string(),
     ) {
         SyncOutcome::Disabled | SyncOutcome::InSync => {}
+        SyncOutcome::TransientPath => {
+            log::info!("not updating launch at login: running from a temporary location")
+        }
         SyncOutcome::Rewritten => log::info!("launch at login now points at {}", exe.display()),
         SyncOutcome::Recreated => {
             log::info!("re-created the launch-at-login entry for {}", exe.display())
@@ -469,14 +492,29 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_plist_with_launch_at_login_on_is_recreated() {
-        let (entry, plist) = (Fake::enabled(), FakePlist::with(None));
+    fn a_missing_plist_means_launch_at_login_is_off_and_is_never_created() {
+        // The plugin reports "enabled" as "the plist exists", so a missing
+        // plist reads as disabled.
+        let (entry, plist) = (Fake::default(), FakePlist::with(None));
         assert_eq!(
             sync_program_path(&entry, &plist, NEW),
-            SyncOutcome::Recreated
+            SyncOutcome::Disabled
         );
-        assert_eq!(*entry.calls.borrow(), ["enable"]);
+        assert!(entry.calls.borrow().is_empty());
         assert_eq!(plist.writes.get(), 0);
+    }
+
+    #[test]
+    fn a_disk_image_or_translocated_path_never_rewrites_the_plist() {
+        for exe in [
+            "/Volumes/Mullion/Mullion.app/Contents/MacOS/mullion-helper",
+            "/private/var/folders/x/AppTranslocation/ABC/d/Mullion.app/Contents/MacOS/mullion-helper",
+        ] {
+            let (entry, plist) = (Fake::enabled(), FakePlist::with(Some(&plist_for(NEW))));
+            assert_eq!(sync_program_path(&entry, &plist, exe), SyncOutcome::TransientPath);
+            assert_eq!(plist.writes.get(), 0);
+            assert!(entry.calls.borrow().is_empty());
+        }
     }
 
     #[test]
