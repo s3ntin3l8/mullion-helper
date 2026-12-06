@@ -71,5 +71,8 @@ jobs:
     with:
       node-version: "26"
       build-script: "ci:prepare"
+      # Pin the toolchain to the MSRV declared in src-tauri/Cargo.toml so CI
+      # fails when a dependency bump or new std API outgrows it.
+      rust-version: "1.90"
       matrix-os: '["windows-latest","macos-15"]'
     secrets: inherit # pragma: allowlist secret
