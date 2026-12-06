@@ -1,7 +1,9 @@
 # mullion-helper
 
-**Mullion** — the desktop tray app (this repository keeps its original
-`mullion-helper` name). Tray app for the [Mullion SSH-agent bridge](https://github.com/s3ntin3l8/mullion-session-manager/blob/main/docs/ssh-agent.md).
+The **Mullion desktop app** installs and pairs this computer with Mullion,
+shows agent status in the tray / menu bar, and runs the optional
+[SSH-agent bridge](https://github.com/s3ntin3l8/mullion-session-manager/blob/main/docs/ssh-agent.md).
+(This repository keeps its original `mullion-helper` name.)
 While its tray icon is present it supervises a private bridge worker. Closing
 the window releases its webview and discards unsaved entries; **Quit** stops
 both the worker and app. Reopening loads saved settings and current bridge
@@ -21,10 +23,10 @@ These links resolve to the newest release that ships installers; after the
 first install the built-in updater keeps the app current.
 
 - **macOS:** Apple Silicon, macOS 13.5+ —
-  [mullion-helper-arm64.dmg](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-arm64.dmg).
+  [mullion-arm64.dmg](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-arm64.dmg).
   Open the DMG and drag Mullion to Applications.
 - **Windows:** Windows 10/11 x64 —
-  [mullion-helper-setup-x64.exe](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-setup-x64.exe).
+  [mullion-setup-x64.exe](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-setup-x64.exe).
   Run the NSIS installer.
 
 Preview builds are ad-hoc signed on macOS and unsigned on Windows. Platform
@@ -200,7 +202,8 @@ Releases up to 0.1.x shipped as **Mullion Helper**; the app is now named
 **Mullion**. Only the product name changed: the bundle identifier
 (`com.s3ntin3l8.mullion-helper`), and with it settings, the paired bridge
 credential, the updater and the `mullion://` registration, carry over, and
-the stable download names above are unchanged.
+the old `mullion-helper-arm64.dmg` / `mullion-helper-setup-x64.exe`
+download names keep working as aliases of the new `mullion-*` ones above.
 
 - **macOS:** the in-app updater replaces the app bundle where it is, so an
   updated install keeps its `Mullion Helper.app` folder name and shows as
