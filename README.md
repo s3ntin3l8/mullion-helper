@@ -203,19 +203,22 @@ credential, the updater and the `mullion://` registration, carry over, and
 the stable download names above are unchanged.
 
 - **macOS:** the in-app updater replaces the app bundle where it is, so an
-  updated install keeps its `Mullion Helper.app` folder name and shows as
-  "Mullion" in the menu bar and Privacy & Security. Leave the folder name as
-  it is: the launch-at-login entry records the app's path. If you install the
-  new DMG instead, quit the app, delete the old `Mullion Helper.app` from
-  Applications, then open `Mullion.app` and save settings once so launch at
-  login points at the new copy.
+  updated install first starts as `Mullion Helper.app`. On that first launch
+  the app renames its own bundle to `Mullion.app` in the same folder and
+  reopens itself from there, so the Dock and Finder say "Mullion". Nothing is
+  copied or deleted. If a different `Mullion.app` is already in that folder,
+  or the folder is not writable, the app stays as it is (it works the same
+  under the old name) and logs one line saying why; move or remove the other
+  copy and relaunch to retry. If you install the new DMG instead, quit the
+  app and delete the old `Mullion Helper.app` from Applications first.
+- **Launch at login** moves to the new name on the first launch after the
+  update (re-enabled only if it was on); the old LaunchAgent or Run entry is
+  removed. On macOS the LaunchAgent's recorded app path is also checked on
+  every launch and rewritten if the app was moved or renamed.
 - **Windows:** installs stay in `%LOCALAPPDATA%\Mullion Helper`, including
   fresh ones — `%LOCALAPPDATA%\Mullion` is the Mullion server's install
   directory. An upgrade replaces the old install in place and retires its
   "Mullion Helper" entry in Installed apps and its shortcuts.
-- **Launch at login** moves to the new name on the first launch after the
-  update (re-enabled only if it was on); the old LaunchAgent or Run entry is
-  removed.
 
 ## 🛡️ Security
 
