@@ -1,7 +1,7 @@
 {
   "name": "mullion-helper",
   "private": true,
-  "version": "0.1.20",
+  "version": "0.1.21",
   "type": "module",
   "description": "Native tray app for the Mullion SSH-agent bridge",
   "license": "AGPL-3.0-or-later",

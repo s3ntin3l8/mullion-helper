@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.21](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.20...v0.1.21) (2026-12-06)
+
+
+### Features
+
+* **release:** publish mullion-* stable installer names and call the app the Mullion desktop app ([#147](https://github.com/s3ntin3l8/mullion-helper/issues/147)) ([2f9b547](https://github.com/s3ntin3l8/mullion-helper/commit/2f9b5473b0baf5a9af847cc69c3c29b9b56f7522))
+
+
+### Bug Fixes
+
+* **macos:** rename the bundle to Mullion.app on upgrade and keep launch-at-login in sync ([#146](https://github.com/s3ntin3l8/mullion-helper/issues/146)) ([1cf3d01](https://github.com/s3ntin3l8/mullion-helper/commit/1cf3d01bedd4be735ed74597e9311cec76f4a5c3))
+
 ## [0.1.20](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.19...v0.1.20) (2026-12-05)
 
 
