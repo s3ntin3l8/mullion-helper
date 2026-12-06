@@ -186,7 +186,7 @@ pub fn sync_program_path(entry: &dyn LaunchEntry, plist: &dyn PlistFile, exe: &s
 }
 
 /// Mounted disk images and Gatekeeper's randomized read-only copies.
-fn is_transient_path(exe: &str) -> bool {
+pub(crate) fn is_transient_path(exe: &str) -> bool {
     exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/")
 }
 

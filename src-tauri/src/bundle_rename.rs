@@ -49,6 +49,11 @@ pub fn rename_running_bundle(fs: &dyn Fs, exe: &Path) -> Outcome {
     if bundle.file_name().and_then(|name| name.to_str()) != Some(OLD_BUNDLE) {
         return Outcome::NotApplicable;
     }
+    // A disk image or translocated copy is not an install; renaming it would
+    // only relaunch once per launch-from-image.
+    if crate::autostart_rename::is_transient_path(&exe.to_string_lossy()) {
+        return Outcome::NotApplicable;
+    }
     // A `cargo run`/dev binary is never inside such a folder, but a stray
     // folder with this name is not a bundle either.
     if !fs.is_file(&bundle.join("Contents/Info.plist")) {
@@ -283,6 +288,21 @@ mod tests {
             assert_eq!(rename_running_bundle(&fs, &path), Outcome::NotApplicable);
         }
         assert!(fs.renames.borrow().is_empty());
+    }
+
+    #[test]
+    fn disk_images_and_translocated_copies_are_not_renamed() {
+        for dir in [
+            "/Volumes/Mullion",
+            "/private/var/folders/x/AppTranslocation/ABC/d",
+        ] {
+            let fs = FakeFs::with_bundle(dir, OLD_BUNDLE);
+            assert_eq!(
+                rename_running_bundle(&fs, &exe(dir, OLD_BUNDLE)),
+                Outcome::NotApplicable
+            );
+            assert!(fs.renames.borrow().is_empty());
+        }
     }
 
     #[test]
