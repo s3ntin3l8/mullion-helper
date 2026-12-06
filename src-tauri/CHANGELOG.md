@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.20](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.19...v0.1.20) (2026-12-05)
+
+
+### Features
+
+* **macos:** surface Full Disk Access for Mullion Server and advanced connection settings ([#140](https://github.com/s3ntin3l8/mullion-helper/issues/140)) ([8386faa](https://github.com/s3ntin3l8/mullion-helper/commit/8386faa69307b102a83679d8f7749697d2a53d13))
+
 ## [0.1.19](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.18...v0.1.19) (2026-12-05)
 
 
