@@ -174,17 +174,21 @@ impl AgentReport {
 
     pub fn label(&self) -> String {
         let label = self.status.label();
-        match &self.version {
+        let label = match &self.version {
             Some(version) => format!("{label} · v{version}"),
-            // Only the `/ready` fallback ends up here: say why there is no
-            // server or version.
-            None if self.is_ready_fallback() => format!("{label} · {FALLBACK_HINT}"),
             None => label,
+        };
+        // An install.json written before `mullion-host` still carries a
+        // version, so the hint can't hang on its absence.
+        if self.is_ready_fallback() {
+            format!("{label} · {FALLBACK_HINT}")
+        } else {
+            label
         }
     }
 
     /// The status came from the `/ready` probe alone (no `mullion-host`
-    /// report), so the server and version are unknown.
+    /// report), so the server is unknown (the version may come from `install.json`).
     fn is_ready_fallback(&self) -> bool {
         matches!(
             self.status,
@@ -962,13 +966,44 @@ mod tests {
     }
 
     #[test]
-    fn host_report_with_version_has_no_fallback_hint() {
+    fn fallback_keeps_the_hint_when_install_json_gave_a_version() {
         let mut report = AgentReport::bare(AgentStatus::Running { sessions: 1 });
+        report.version = Some("0.3.73".into());
+        assert_eq!(
+            report.label(),
+            format!("Mullion on this computer: running (1 session) · v0.3.73 · {HINT}")
+        );
+    }
+
+    #[test]
+    fn host_report_with_version_has_no_fallback_hint() {
+        let mut report = AgentReport::bare(AgentStatus::Connected {
+            primary: None,
+            sessions: None,
+        });
         report.version = Some("0.3.80".into());
         assert_eq!(
             report.label(),
-            "Mullion on this computer: running (1 session) · v0.3.80"
+            "Mullion on this computer: connected to its server · v0.3.80"
         );
+    }
+
+    #[test]
+    fn stopped_enables_add_only_when_not_added() {
+        let (_, _, added) = menu(AgentStatus::Stopped {
+            added_to_server: true,
+        });
+        let (_, _, unadded) = menu(AgentStatus::Stopped {
+            added_to_server: false,
+        });
+        assert!(!added);
+        assert!(unadded);
+    }
+
+    #[test]
+    fn nothing_installed_or_detected_enables_add() {
+        assert!(menu(AgentStatus::NotDetected).2);
+        assert!(menu(AgentStatus::NotInstalled).2);
     }
 
     #[test]
