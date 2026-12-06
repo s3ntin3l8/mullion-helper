@@ -141,7 +141,7 @@ export function HostPairing({ busy, run }: Props) {
     </div>}
     {(view === null || view.state === "idle") && <details className="host-pairing-paste">
       <summary>Paste a pairing link</summary>
-      <p className="hint">In Mullion, open Settings → Hosts → Add host. If “Open in Helper” didn't bring you here, copy the link, or the server URL and code, into these fields.</p>
+      <p className="hint">In Mullion, open Settings → Hosts → Add host. If “Open in Mullion” didn't bring you here, copy the link, or the server URL and code, into these fields.</p>
       <label>Link<input value={link} onChange={(event) => setLink(event.target.value)} placeholder="mullion://pair?…" autoComplete="off" spellCheck={false} /></label>
       <label>Server URL<input value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} placeholder="https://mullion.example.com" autoComplete="off" spellCheck={false} /></label>
       <label>Code<input type="password" value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" spellCheck={false} /></label>
