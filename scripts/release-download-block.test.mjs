@@ -74,9 +74,9 @@ describe("release download block", () => {
     for (const name of Object.values(STABLE_ASSETS)) {
       expect(workflow).toContain(`stable_name: ${name}`);
     }
-    // The README keeps linking the alias names until a release that carries
-    // the new ones exists (v0.1.20 and earlier only have `mullion-helper-*`).
-    for (const name of Object.values(ALIAS_ASSETS)) {
+    // The README links the stable names (0.1.21 is the first release that
+    // carries them).
+    for (const name of Object.values(STABLE_ASSETS)) {
       expect(readme).toContain(`releases/latest/download/${name}`);
     }
     // Old names stay uploaded as aliases (published release notes link them)
