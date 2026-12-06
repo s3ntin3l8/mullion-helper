@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.22](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.21...v0.1.22) (2026-12-06)
+
+
+### Features
+
+* **hosts:** let the tray open the dashboard at a public URL instead of the agent's primary origin ([68eb868](https://github.com/s3ntin3l8/mullion-helper/commit/68eb8680e52a1d27a9c378354e9b949d3ba8b362))
+
+
+### Bug Fixes
+
+* **hosts:** explain the tray fallback view and log a missing install.json ([#152](https://github.com/s3ntin3l8/mullion-helper/issues/152)) ([583e874](https://github.com/s3ntin3l8/mullion-helper/commit/583e87463c27b39f6d710c80ea01d86c1578d1d5))
+
 ## [0.1.21](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.20...v0.1.21) (2026-12-06)
 
 
