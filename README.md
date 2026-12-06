@@ -23,10 +23,10 @@ These links resolve to the newest release that ships installers; after the
 first install the built-in updater keeps the app current.
 
 - **macOS:** Apple Silicon, macOS 13.5+ —
-  [mullion-helper-arm64.dmg](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-arm64.dmg).
+  [mullion-arm64.dmg](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-arm64.dmg).
   Open the DMG and drag Mullion to Applications.
 - **Windows:** Windows 10/11 x64 —
-  [mullion-helper-setup-x64.exe](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-setup-x64.exe).
+  [mullion-setup-x64.exe](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-setup-x64.exe).
   Run the NSIS installer.
 
 Preview builds are ad-hoc signed on macOS and unsigned on Windows. Platform
@@ -46,7 +46,7 @@ reach the local agent; mutating and unknown SSH-agent operations fail closed.
 
 The Mullion tray registers the `mullion://` URL scheme. In Mullion, **Settings →
 Hosts → Add host** shows a one-time link
-(`mullion://pair?url=<server>&code=<code>`) with an **Open in Helper** button.
+(`mullion://pair?url=<server>&code=<code>`) with an **Open in Mullion** button.
 Opening it shows the Mullion tray window with a confirm step naming the exact
 server: nothing happens until you choose **Confirm**, because any web
 page can open a `mullion://` link. A link that isn't confirmed is dropped after
@@ -84,6 +84,20 @@ e.g. `{"mullionHome": "~/srv/mullion"}`), for an install anywhere else; the
 default install root — `%LOCALAPPDATA%\Mullion` on Windows, `~/opt/mullion` on
 macOS/Linux, which is also where the tray's own installer run puts Mullion;
 and on macOS/Linux, `~/opt/mullion-agent`.
+
+**Opening the dashboard on a public URL.** "Open dashboard" opens the
+`dashboardUrl` Mullion reports, which for an agent is its primary origin
+(often a direct `ip:port`). To open a public address instead, add
+`dashboardUrl` to the same `mullion.json`:
+
+```json
+{ "dashboardUrl": "https://mullion.example.com" }
+```
+
+It must be an `http` or `https` URL; anything else (or an empty value) is
+ignored with a warning in the log. Only the "Open dashboard" target changes:
+the status line still shows the origin the agent reports. The file is read on
+every status check, so no restart is needed.
 
 **Status.** Every minute (and right after pairing or starting an update) the tray asks `mullion-host status --json` and
 shows the result in the tray menu and the window: not installed, not added to
@@ -202,9 +216,10 @@ Releases up to 0.1.x shipped as **Mullion Helper**; the app is now named
 **Mullion**. Only the product name changed: the bundle identifier
 (`com.s3ntin3l8.mullion-helper`), and with it settings, the paired bridge
 credential, the updater and the `mullion://` registration, carry over, and
-releases from the one after 0.1.20 also publish `mullion-arm64.dmg` /
-`mullion-setup-x64.exe`; the `mullion-helper-*` download names above keep
-working as aliases of them.
+releases from 0.1.21 publish `mullion-arm64.dmg` /
+`mullion-setup-x64.exe` as the download names above; the older
+`mullion-helper-arm64.dmg` / `mullion-helper-setup-x64.exe` names are kept as
+aliases of them.
 
 - **macOS:** the in-app updater replaces the app bundle where it is, so an
   updated install first starts as `Mullion Helper.app`. On that first launch
