@@ -157,6 +157,15 @@ impl Locator {
         Self { candidates }
     }
 
+    /// The directories looked in, for the log.
+    pub fn candidates_text(&self) -> String {
+        self.candidates
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// What the first candidate holding a release (`current`) but no usable
     /// `install.json` is, if there is one.
     pub fn leftover(&self) -> Leftover {
