@@ -17,7 +17,7 @@ describe("release download block", () => {
     expect(body).toContain("[Mullion for Windows (x64)](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-setup-x64.exe)");
     expect(body).toContain("[Mullion for macOS (Apple silicon)](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-arm64.dmg)");
     expect(body).toContain("The Mullion desktop app");
-    expect(body).not.toContain("mullion-helper-");
+    expect(body).not.toContain("latest/download/mullion-helper-");
     expect(body).toMatch(/ad-hoc signed.*unsigned/);
   });
 
@@ -73,6 +73,10 @@ describe("release download block", () => {
     const readme = fs.readFileSync("README.md", "utf8");
     for (const name of Object.values(STABLE_ASSETS)) {
       expect(workflow).toContain(`stable_name: ${name}`);
+    }
+    // The README keeps linking the alias names until a release that carries
+    // the new ones exists (v0.1.20 and earlier only have `mullion-helper-*`).
+    for (const name of Object.values(ALIAS_ASSETS)) {
       expect(readme).toContain(`releases/latest/download/${name}`);
     }
     // Old names stay uploaded as aliases (published release notes link them)

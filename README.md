@@ -23,10 +23,10 @@ These links resolve to the newest release that ships installers; after the
 first install the built-in updater keeps the app current.
 
 - **macOS:** Apple Silicon, macOS 13.5+ —
-  [mullion-arm64.dmg](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-arm64.dmg).
+  [mullion-helper-arm64.dmg](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-arm64.dmg).
   Open the DMG and drag Mullion to Applications.
 - **Windows:** Windows 10/11 x64 —
-  [mullion-setup-x64.exe](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-setup-x64.exe).
+  [mullion-helper-setup-x64.exe](https://github.com/s3ntin3l8/mullion-helper/releases/latest/download/mullion-helper-setup-x64.exe).
   Run the NSIS installer.
 
 Preview builds are ad-hoc signed on macOS and unsigned on Windows. Platform
@@ -202,8 +202,9 @@ Releases up to 0.1.x shipped as **Mullion Helper**; the app is now named
 **Mullion**. Only the product name changed: the bundle identifier
 (`com.s3ntin3l8.mullion-helper`), and with it settings, the paired bridge
 credential, the updater and the `mullion://` registration, carry over, and
-the old `mullion-helper-arm64.dmg` / `mullion-helper-setup-x64.exe`
-download names keep working as aliases of the new `mullion-*` ones above.
+releases from the one after 0.1.20 also publish `mullion-arm64.dmg` /
+`mullion-setup-x64.exe`; the `mullion-helper-*` download names above keep
+working as aliases of them.
 
 - **macOS:** the in-app updater replaces the app bundle where it is, so an
   updated install keeps its `Mullion Helper.app` folder name and shows as

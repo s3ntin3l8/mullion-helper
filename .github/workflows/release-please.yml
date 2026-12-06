@@ -218,6 +218,9 @@ jobs:
             console.log(`${hits[0]} -> stable-installer/${process.env.STABLE_NAME}`);
             fs.copyFileSync(hits[0], `stable-installer/${process.env.STABLE_NAME}`);
             // Old name kept as an alias so published links keep resolving.
+            // GitHub has no redirects, so this is a second full copy of the
+            // installer (2x bytes, split download counts). Do not delete it:
+            // already-published release notes link the old name.
             console.log(`${hits[0]} -> stable-installer/${process.env.ALIAS_NAME}`);
             fs.copyFileSync(hits[0], `stable-installer/${process.env.ALIAS_NAME}`);
           '
