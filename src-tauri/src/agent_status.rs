@@ -273,8 +273,14 @@ fn http_url(url: Option<&str>) -> Option<String> {
     matches!(parsed.scheme(), "http" | "https").then(|| parsed.to_string())
 }
 
-/// Reads `mullion-host status --json` (schema 1) as a report.
-pub fn report_from_host_status(status: &HostStatus) -> AgentReport {
+/// Reads `mullion-host status --json` (schema 1) as a report, with the
+/// user's `dashboardUrl` override from `mullion.json` (if any). A valid http(s) override replaces the reported
+/// dashboard URL (the "Open dashboard" target) and nothing else: the status
+/// line still names the origin the agent reports. An invalid one is ignored.
+pub fn report_from_host_status_with(
+    status: &HostStatus,
+    dashboard_override: Option<&str>,
+) -> AgentReport {
     let sessions = status.sessions.map(|sessions| sessions.alive);
     let primary = status
         .channel
@@ -311,7 +317,8 @@ pub fn report_from_host_status(status: &HostStatus) -> AgentReport {
     AgentReport {
         status: state,
         version: status.version.clone(),
-        dashboard_url: http_url(status.dashboard_url.as_deref()),
+        dashboard_url: http_url(dashboard_override)
+            .or_else(|| http_url(status.dashboard_url.as_deref())),
         update_target: status.update_target().map(str::to_owned),
         update_phase: status
             .updating()
@@ -415,6 +422,10 @@ pub struct HostStatusProbe {
     /// Whether the "no install.json" line is already logged, so the 60 s
     /// probe doesn't repeat it.
     missing_record_logged: AtomicBool,
+    /// App data directory holding `mullion.json` (for `dashboardUrl`).
+    data_dir: Option<std::path::PathBuf>,
+    /// Whether an invalid `dashboardUrl` was already warned about.
+    override_warned: AtomicBool,
 }
 
 /// How long one in-flight update phase may stay unchanged before it counts
@@ -455,7 +466,35 @@ impl HostStatusProbe {
             observation,
             phase_seen: Mutex::new(None),
             missing_record_logged: AtomicBool::new(false),
+            data_dir: None,
+            override_warned: AtomicBool::new(false),
         }
+    }
+
+    /// Reads the `dashboardUrl` override from `<data_dir>/mullion.json`.
+    pub fn with_data_dir(mut self, data_dir: std::path::PathBuf) -> Self {
+        self.data_dir = Some(data_dir);
+        self
+    }
+
+    /// The override, re-read each probe so an edit applies without a
+    /// restart. An invalid one is dropped, with one warning (the key and
+    /// scheme only, never the value).
+    fn dashboard_override(&self) -> Option<String> {
+        let raw = crate::mullion_install::configured_dashboard_url(self.data_dir.as_deref()?)?;
+        if http_url(Some(&raw)).is_some() {
+            self.override_warned.store(false, Ordering::Relaxed);
+            return Some(raw);
+        }
+        if !self.override_warned.swap(true, Ordering::Relaxed) {
+            let scheme = url::Url::parse(&raw)
+                .map(|parsed| parsed.scheme().to_owned())
+                .unwrap_or_else(|_| "none".into());
+            log::warn!(
+                "ignoring `dashboardUrl` in mullion.json: not an http(s) URL (scheme: {scheme})"
+            );
+        }
+        None
     }
 }
 
@@ -472,7 +511,8 @@ impl AgentProbe for HostStatusProbe {
             .map(|cli| cli.status());
         let (agent, mullion_running) = match &report {
             Some(Ok(StatusReport::Known(status))) => {
-                let mut agent = report_from_host_status(status);
+                let mut agent =
+                    report_from_host_status_with(status, self.dashboard_override().as_deref());
                 let mut seen = self.phase_seen.lock().expect("phase mutex poisoned");
                 if phase_is_stale(&mut seen, agent.update_phase.as_deref(), Instant::now()) {
                     // Back to normal polling, with "Update Mullion" offered again.
@@ -757,6 +797,10 @@ impl<R: Runtime> AgentStatusSource<R> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    fn report_from_host_status(status: &HostStatus) -> AgentReport {
+        report_from_host_status_with(status, None)
+    }
     use std::sync::atomic::AtomicUsize;
 
     fn serve_once(response: Vec<u8>) -> SocketAddr {
@@ -966,6 +1010,69 @@ mod tests {
             }),
             "Mullion on this computer: disconnected from its server"
         );
+    }
+
+    #[test]
+    fn dashboard_override_changes_only_the_open_target() {
+        use crate::mullion_install::tests::README_STATUS;
+        let status = host_status(README_STATUS);
+        let plain = report_from_host_status(&status);
+        let over = report_from_host_status_with(&status, Some("https://mullion.example.com/app"));
+        assert_eq!(
+            over.dashboard_url.as_deref(),
+            Some("https://mullion.example.com/app")
+        );
+        assert_ne!(over.dashboard_url, plain.dashboard_url);
+        assert_eq!(over.status, plain.status);
+        assert_eq!(over.label(), plain.label());
+    }
+
+    #[test]
+    fn invalid_dashboard_overrides_are_ignored() {
+        use crate::mullion_install::tests::README_STATUS;
+        let status = host_status(README_STATUS);
+        let plain = report_from_host_status(&status);
+        for bad in [
+            "file:///etc/passwd",
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "nope",
+        ] {
+            let report = report_from_host_status_with(&status, Some(bad));
+            assert_eq!(report.dashboard_url, plain.dashboard_url, "{bad:?}");
+        }
+        assert_eq!(report_from_host_status_with(&status, None), plain);
+    }
+
+    #[test]
+    fn the_probe_reads_the_override_from_mullion_json() {
+        let dir = std::env::temp_dir().join(format!("mullion-dash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = HostStatusProbe::new(
+            Locator::new(vec![]),
+            ReadyEndpointProbe::default(),
+            SharedObservation::default(),
+        )
+        .with_data_dir(dir.clone());
+        assert_eq!(probe.dashboard_override(), None);
+        std::fs::write(
+            dir.join(crate::mullion_install::CONFIG_FILE),
+            r#"{"dashboardUrl": "https://m.example.com"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            probe.dashboard_override().as_deref(),
+            Some("https://m.example.com")
+        );
+        std::fs::write(
+            dir.join(crate::mullion_install::CONFIG_FILE),
+            r#"{"dashboardUrl": "file:///etc/passwd"}"#,
+        )
+        .unwrap();
+        assert_eq!(probe.dashboard_override(), None);
+        assert!(probe.override_warned.load(Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
