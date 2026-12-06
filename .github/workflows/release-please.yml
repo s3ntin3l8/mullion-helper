@@ -124,13 +124,17 @@ jobs:
             installer_suffix: .dmg
             # Stable asset names are a contract (the Mullion dashboard and
             # release notes link to releases/latest/download/<name>); never
-            # rename them. scripts/release-download-block.mjs lists them too.
-            stable_name: mullion-helper-arm64.dmg
+            # remove one. stable_name is the current name; alias_name is the
+            # pre-rename name that already-published release notes link to.
+            # scripts/release-download-block.mjs lists them too.
+            stable_name: mullion-arm64.dmg
+            alias_name: mullion-helper-arm64.dmg
           - os: windows-latest
             label: Windows x64 NSIS
             bundles: nsis
             installer_suffix: _x64-setup.exe
-            stable_name: mullion-helper-setup-x64.exe
+            stable_name: mullion-setup-x64.exe
+            alias_name: mullion-helper-setup-x64.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -194,6 +198,7 @@ jobs:
           ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
           INSTALLER_SUFFIX: ${{ matrix.installer_suffix }}
           STABLE_NAME: ${{ matrix.stable_name }}
+          ALIAS_NAME: ${{ matrix.alias_name }}
         run: |
           set -euo pipefail
           # Suffix match is end-anchored, so the installer's .sig never matches.
@@ -212,8 +217,14 @@ jobs:
             }
             console.log(`${hits[0]} -> stable-installer/${process.env.STABLE_NAME}`);
             fs.copyFileSync(hits[0], `stable-installer/${process.env.STABLE_NAME}`);
+            // Old name kept as an alias so published links keep resolving.
+            // GitHub has no redirects, so this is a second full copy of the
+            // installer (2x bytes, split download counts). Do not delete it:
+            // already-published release notes link the old name.
+            console.log(`${hits[0]} -> stable-installer/${process.env.ALIAS_NAME}`);
+            fs.copyFileSync(hits[0], `stable-installer/${process.env.ALIAS_NAME}`);
           '
-          gh release upload "$TAG" "stable-installer/$STABLE_NAME" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" "stable-installer/$STABLE_NAME" "stable-installer/$ALIAS_NAME" --clobber --repo "$GITHUB_REPOSITORY"
 
   publish-download-links:
     name: Prepend download links to release notes

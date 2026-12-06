@@ -1201,13 +1201,16 @@ mod installer_tests {
         assert!(!hook.contains("${WINDOWSUNINSTKEY}"));
     }
 
-    /// Other repos and the release notes link these names; tauri-action's
-    /// versioned names follow productName, the stable copies must not.
+    /// Other repos and the release notes link these names (the old
+    /// `mullion-helper-*` ones stay as aliases); tauri-action's versioned
+    /// names follow productName, the stable copies must not.
     #[test]
     fn stable_release_asset_names_are_unchanged() {
         let workflow = include_str!("../../.github/workflows/release-please.yml");
-        assert!(workflow.contains("stable_name: mullion-helper-arm64.dmg"));
-        assert!(workflow.contains("stable_name: mullion-helper-setup-x64.exe"));
+        assert!(workflow.contains("stable_name: mullion-arm64.dmg"));
+        assert!(workflow.contains("stable_name: mullion-setup-x64.exe"));
+        assert!(workflow.contains("alias_name: mullion-helper-arm64.dmg"));
+        assert!(workflow.contains("alias_name: mullion-helper-setup-x64.exe"));
         assert!(workflow.contains("installer_suffix: .dmg"));
         assert!(workflow.contains("installer_suffix: _x64-setup.exe"));
     }

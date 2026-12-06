@@ -1,7 +1,9 @@
 # mullion-helper
 
-**Mullion** — the desktop tray app (this repository keeps its original
-`mullion-helper` name). Tray app for the [Mullion SSH-agent bridge](https://github.com/s3ntin3l8/mullion-session-manager/blob/main/docs/ssh-agent.md).
+The **Mullion desktop app** installs and pairs this computer with Mullion,
+shows agent status in the tray / menu bar, and runs the optional
+[SSH-agent bridge](https://github.com/s3ntin3l8/mullion-session-manager/blob/main/docs/ssh-agent.md).
+(This repository keeps its original `mullion-helper` name.)
 While its tray icon is present it supervises a private bridge worker. Closing
 the window releases its webview and discards unsaved entries; **Quit** stops
 both the worker and app. Reopening loads saved settings and current bridge
@@ -200,7 +202,9 @@ Releases up to 0.1.x shipped as **Mullion Helper**; the app is now named
 **Mullion**. Only the product name changed: the bundle identifier
 (`com.s3ntin3l8.mullion-helper`), and with it settings, the paired bridge
 credential, the updater and the `mullion://` registration, carry over, and
-the stable download names above are unchanged.
+releases from the one after 0.1.20 also publish `mullion-arm64.dmg` /
+`mullion-setup-x64.exe`; the `mullion-helper-*` download names above keep
+working as aliases of them.
 
 - **macOS:** the in-app updater replaces the app bundle where it is, so an
   updated install first starts as `Mullion Helper.app`. On that first launch
