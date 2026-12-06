@@ -89,8 +89,12 @@ pub enum AgentStatus {
     UpdateMullion,
 }
 
-/// Shown when only `/ready` answered; same wording as `UpdateMullion`.
+/// Shown when only `/ready` answered and the install has no `mullion-host`
+/// to ask (an agent older than 0.3.75).
 const FALLBACK_HINT: &str = "update Mullion to show its server and version here";
+/// Shown when only `/ready` answered and no `install.json` was found.
+const MISSING_RECORD_HINT: &str =
+    "install record missing: update or re-run the Mullion installer to show its server and version here";
 
 fn sessions_text(sessions: Option<u64>) -> String {
     match sessions {
@@ -156,6 +160,9 @@ pub struct AgentReport {
     /// be changed through `agent configure` (which an older Mullion lacks;
     /// the window says so when it asks).
     pub can_configure: bool,
+    /// No `install.json` was found (only meaningful for the `/ready`
+    /// fallback, where it picks the hint).
+    pub install_record_missing: bool,
 }
 
 impl AgentReport {
@@ -169,6 +176,7 @@ impl AgentReport {
             can_update: false,
             full_disk_access: None,
             can_configure: false,
+            install_record_missing: false,
         }
     }
 
@@ -181,7 +189,12 @@ impl AgentReport {
         // An install.json written before `mullion-host` still carries a
         // version, so the hint can't hang on its absence.
         if self.is_ready_fallback() {
-            format!("{label} · {FALLBACK_HINT}")
+            let hint = if self.install_record_missing {
+                MISSING_RECORD_HINT
+            } else {
+                FALLBACK_HINT
+            };
+            format!("{label} · {hint}")
         } else {
             label
         }
@@ -194,31 +207,6 @@ impl AgentReport {
             self.status,
             AgentStatus::Running { .. } | AgentStatus::NotReady
         )
-    }
-
-    /// The tray's "Add this computer to Mullion…" item: its text and whether
-    /// it is enabled. Disabled whenever the computer is (or may be) already
-    /// added: with a `/ready`-only report, or an agent too new for this
-    /// Helper to read, the Helper can't tell, so it doesn't offer the add.
-    pub fn add_host_menu(&self) -> (&'static str, bool) {
-        let enabled = match &self.status {
-            AgentStatus::NotDetected
-            | AgentStatus::NotInstalled
-            | AgentStatus::NotPaired { .. }
-            | AgentStatus::Stopped {
-                added_to_server: false,
-            } => true,
-            AgentStatus::Running { .. }
-            | AgentStatus::NotReady
-            | AgentStatus::UpdateMullion
-            | AgentStatus::Stopped {
-                added_to_server: true,
-            }
-            | AgentStatus::Connected { .. }
-            | AgentStatus::Disconnected { .. }
-            | AgentStatus::Primary { .. } => false,
-        };
-        ("Add this computer to Mullion…", enabled)
     }
 
     /// The tray menu's "Update Mullion" line, when there is one.
@@ -335,6 +323,7 @@ pub fn report_from_host_status(status: &HostStatus) -> AgentReport {
             .as_ref()
             .and_then(server_wrapper::full_disk_access),
         can_configure: status.installed && status.role.as_deref() == Some("agent"),
+        install_record_missing: false,
     }
 }
 
@@ -423,6 +412,9 @@ pub struct HostStatusProbe {
     observation: SharedObservation,
     /// The in-flight update phase last seen, and since when.
     phase_seen: Mutex<Option<(String, Instant)>>,
+    /// Whether the "no install.json" line is already logged, so the 60 s
+    /// probe doesn't repeat it.
+    missing_record_logged: AtomicBool,
 }
 
 /// How long one in-flight update phase may stay unchanged before it counts
@@ -462,6 +454,7 @@ impl HostStatusProbe {
             ready,
             observation,
             phase_seen: Mutex::new(None),
+            missing_record_logged: AtomicBool::new(false),
         }
     }
 }
@@ -507,6 +500,17 @@ impl AgentProbe for HostStatusProbe {
                 agent.version = install
                     .as_ref()
                     .and_then(|install| install.info.version.clone());
+                agent.install_record_missing = install.is_none();
+                if install.is_none() && running {
+                    if !self.missing_record_logged.swap(true, Ordering::Relaxed) {
+                        log::info!(
+                            "Mullion answers /ready but no install.json was found; checked: {}",
+                            self.locator.candidates_text()
+                        );
+                    }
+                } else {
+                    self.missing_record_logged.store(false, Ordering::Relaxed);
+                }
                 (agent, running)
             }
         };
@@ -883,86 +887,37 @@ mod tests {
         assert_eq!(classify(b"garbage"), AgentStatus::NotDetected);
     }
 
-    const ADD: &str = "Add this computer to Mullion…";
     const HINT: &str = "update Mullion to show its server and version here";
+    const MISSING: &str = "install record missing: update or re-run the Mullion installer to show its server and version here";
 
-    fn menu(status: AgentStatus) -> (String, &'static str, bool) {
-        let report = AgentReport::bare(status);
-        let (text, enabled) = report.add_host_menu();
-        (report.label(), text, enabled)
+    fn label(status: AgentStatus) -> String {
+        AgentReport::bare(status).label()
     }
 
     #[test]
-    fn fallback_running_says_detail_needs_newer_mullion_and_disables_add() {
-        let (label, text, enabled) = menu(AgentStatus::Running { sessions: 1 });
+    fn running_fallback_label_says_why_detail_is_missing() {
         assert_eq!(
-            label,
+            label(AgentStatus::Running { sessions: 1 }),
             format!("Mullion on this computer: running (1 session) · {HINT}")
         );
-        assert_eq!((text, enabled), (ADD, false));
     }
 
     #[test]
-    fn fallback_not_ready_says_detail_needs_newer_mullion_and_disables_add() {
-        let (label, text, enabled) = menu(AgentStatus::NotReady);
+    fn not_ready_fallback_label_says_why_detail_is_missing() {
         assert_eq!(
-            label,
+            label(AgentStatus::NotReady),
             format!("Mullion on this computer: starting · {HINT}")
         );
-        assert_eq!((text, enabled), (ADD, false));
     }
 
     #[test]
-    fn not_paired_keeps_add_enabled() {
-        let (label, text, enabled) = menu(AgentStatus::NotPaired { sessions: None });
-        assert_eq!(label, "Mullion on this computer: not added to a server yet");
-        assert_eq!((text, enabled), (ADD, true));
-    }
-
-    #[test]
-    fn connected_disables_add() {
-        let (label, text, enabled) = menu(AgentStatus::Connected {
-            primary: Some("https://m.example".into()),
-            sessions: None,
-        });
+    fn missing_install_record_has_its_own_hint() {
+        let mut report = AgentReport::bare(AgentStatus::Running { sessions: 2 });
+        report.install_record_missing = true;
         assert_eq!(
-            label,
-            "Mullion on this computer: connected to https://m.example"
+            report.label(),
+            format!("Mullion on this computer: running (2 sessions) · {MISSING}")
         );
-        assert_eq!((text, enabled), (ADD, false));
-    }
-
-    #[test]
-    fn disconnected_disables_add() {
-        let (label, text, enabled) = menu(AgentStatus::Disconnected {
-            primary: None,
-            sessions: None,
-            channel: None,
-        });
-        assert_eq!(
-            label,
-            "Mullion on this computer: disconnected from its server"
-        );
-        assert_eq!((text, enabled), (ADD, false));
-    }
-
-    #[test]
-    fn primary_disables_add() {
-        let (_, text, enabled) = menu(AgentStatus::Primary {
-            running: true,
-            sessions: None,
-        });
-        assert_eq!((text, enabled), (ADD, false));
-    }
-
-    #[test]
-    fn update_mullion_disables_add() {
-        let (label, text, enabled) = menu(AgentStatus::UpdateMullion);
-        assert_eq!(
-            label,
-            "Mullion on this computer: update Mullion to show its status here"
-        );
-        assert_eq!((text, enabled), (ADD, false));
     }
 
     #[test]
@@ -976,34 +931,44 @@ mod tests {
     }
 
     #[test]
-    fn host_report_with_version_has_no_fallback_hint() {
+    fn not_paired_label() {
+        assert_eq!(
+            label(AgentStatus::NotPaired { sessions: None }),
+            "Mullion on this computer: not added to a server yet"
+        );
+    }
+
+    #[test]
+    fn connected_label_has_no_hint() {
         let mut report = AgentReport::bare(AgentStatus::Connected {
-            primary: None,
+            primary: Some("https://m.example".into()),
             sessions: None,
         });
         report.version = Some("0.3.80".into());
         assert_eq!(
             report.label(),
-            "Mullion on this computer: connected to its server · v0.3.80"
+            "Mullion on this computer: connected to https://m.example · v0.3.80"
         );
     }
 
     #[test]
-    fn stopped_enables_add_only_when_not_added() {
-        let (_, _, added) = menu(AgentStatus::Stopped {
-            added_to_server: true,
-        });
-        let (_, _, unadded) = menu(AgentStatus::Stopped {
-            added_to_server: false,
-        });
-        assert!(!added);
-        assert!(unadded);
+    fn disconnected_label() {
+        assert_eq!(
+            label(AgentStatus::Disconnected {
+                primary: None,
+                sessions: None,
+                channel: None,
+            }),
+            "Mullion on this computer: disconnected from its server"
+        );
     }
 
     #[test]
-    fn nothing_installed_or_detected_enables_add() {
-        assert!(menu(AgentStatus::NotDetected).2);
-        assert!(menu(AgentStatus::NotInstalled).2);
+    fn update_mullion_label() {
+        assert_eq!(
+            label(AgentStatus::UpdateMullion),
+            "Mullion on this computer: update Mullion to show its status here"
+        );
     }
 
     #[test]
@@ -1258,6 +1223,25 @@ mod tests {
                 .local_addr()
                 .unwrap();
             ReadyEndpointProbe::new(addr)
+        }
+
+        #[test]
+        fn ready_without_install_json_reports_a_missing_install_record() {
+            let home = temp_dir("probe-missing");
+            let ready = ReadyEndpointProbe::new(serve_once(http(
+                "200 OK",
+                r#"{"status":"ready","sessions":{"tracked":1,"alive":1}}"#,
+            )));
+            let probe = HostStatusProbe::new(
+                Locator::new(vec![home.clone()]),
+                ready,
+                SharedObservation::default(),
+            );
+            let report = probe.probe();
+            assert_eq!(report.status, AgentStatus::Running { sessions: 1 });
+            assert!(report.install_record_missing);
+            assert!(report.label().contains("install record missing"));
+            let _ = std::fs::remove_dir_all(home);
         }
 
         #[test]
