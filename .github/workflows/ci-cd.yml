@@ -40,11 +40,11 @@ jobs:
               - 'package-lock.json'
               - 'tsconfig*.json'
               - 'vite.config.ts'
-              - 'vitest.config.ts'
               - '.github/workflows/ci-cd.yml'
 
-  # Linux leg of the frontend/worker checks. The macOS leg is `worker-macos`
-  # below, a separate job so it can be skipped and never gates this one.
+  # Lint, test and audit for the frontend and worker (OS-independent). The
+  # macOS-specific sidecar checks live in `worker-macos` below, a separate job
+  # so it can be skipped and never gates this one.
   frontend-and-worker:
     runs-on: ubuntu-latest
     permissions:
