@@ -165,6 +165,17 @@ NSIS install (which writes `HKCU\Software\Classes\mullion`) or a manually
 added `HKCU\Software\Classes\mullion` key pointing at
 `"<exe>" "%1"`. `make dev` builds don't receive links.
 
+## SSH approval notifications
+
+When a Mullion host asks for an SSH signature through this computer, your SSH
+agent (for example 1Password) may show an approval prompt that is easy to miss.
+If a signing request has had no answer for 3 seconds, the app shows an "SSH
+approval waiting" notification (at most one at a time, and no more than one
+every 30 seconds). The notification never includes key names or request
+details. Your system must allow notifications from Mullion (System Settings on
+macOS, Settings → System → Notifications on Windows, your desktop's
+notification settings on Linux), otherwise nothing is shown.
+
 ## 🚀 Quick start
 
 ```sh
