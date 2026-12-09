@@ -24,18 +24,27 @@ convention every other repo in this org uses for its reusable workflows. See
 that workflow's own docs (`s3ntin3l8/.github`'s README) for its full input
 surface. Two jobs: `lint-and-test` (fmt/clippy/test/audit, `ubuntu-latest`)
 and `build` (a 3-OS compile-verification matrix — `ubuntu-latest`,
-`windows-latest`, `macos-latest` — since Tauri, unlike Go, cannot
+`windows-latest`, `macos-latest` — now two callers, see below — since Tauri, unlike Go, cannot
 cross-compile a GUI app from one host; each target OS's webview linkage is
 genuinely different). The `build` matrix is **not** a required branch
 protection check yet — it needs a stretch of real runs to prove non-flaky
 first, same reasoning `mullion-session-manager` applied to its own
 `test-windows`/`test-macos` jobs.
 
-`ci-cd.yml` also has its own `frontend-and-worker` job (`ubuntu-latest` +
-`macos-15`): `npm ci`, `npm audit --audit-level=high` (Linux leg only; the
-npm counterpart of the `cargo audit` above, dev deps included), `npm run
-lint`, `npm test`, then stages and executes the worker SEA, asserting the
-macOS JIT entitlement on the macOS leg. `npm-audit-weekly.yml` runs
+macOS is split out of the Linux/Windows path because macOS runners are slow
+to be assigned: `ci-tauri` (required `lint-and-test` + Windows build) and the
+`frontend-and-worker` job (Linux) never wait on it, while `ci-tauri-macos`
+(macOS build, via the reusable workflow's `run-lint-and-test: false` /
+`matrix-os` inputs) and `worker-macos` run separately. A `changes` job
+(dorny/paths-filter) skips both macOS jobs on PRs that touch none of the
+filtered paths; pushes to `main` always run them. Keep that path list in
+`ci-cd.yml` in sync when adding top-level build inputs.
+
+`ci-cd.yml` also has its own `frontend-and-worker` job (`ubuntu-latest`):
+`npm ci`, `npm audit --audit-level=high` (the npm counterpart of the
+`cargo audit` above, dev deps included), `npm run lint`, `npm test`, then
+stages and executes the worker SEA. `worker-macos` repeats that on `macos-15`
+and asserts the macOS JIT entitlement. `npm-audit-weekly.yml` runs
 `npm audit --package-lock-only --audit-level=moderate` every Wednesday (and
 on demand), so moderate advisories, which the per-PR gate deliberately
 ignores, still surface without failing anyone's PR.
