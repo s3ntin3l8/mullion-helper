@@ -749,8 +749,16 @@ async function runRun(args, io) {
   // function, the same HandshakeRejectedError-vs-plain-Error split the
   // connect loop below already makes for the WS handshake.
   let renewalRejected = false;
+  // Live sign-wait trackers, so shutdown can drop their timers (each also
+  // closes itself when its channel closes).
+  const signWaitTrackers = new Set();
+  function closeSignWaitTrackers() {
+    for (const tracker of signWaitTrackers) tracker.close();
+    signWaitTrackers.clear();
+  }
   io.onInterrupt?.(() => {
     stopped = true;
+    closeSignWaitTrackers();
     if (renewTimer) clearTimeout(renewTimer);
     if (renewCheckTimer) clearInterval(renewCheckTimer);
     // Same reasoning as the renewal-rejection branch below: `stopped` alone
@@ -999,7 +1007,17 @@ async function runRun(args, io) {
           // and the real local agent. Requests are classified; only
           // REQUEST_IDENTITIES/SIGN_REQUEST ever reach `socket`. Replies are
           // relayed unmodified, same as before.
-          pipeFilteredNetSocketToChannel(socket, channel);
+          pipeFilteredNetSocketToChannel(socket, channel, {
+            // Event names only; no request or key data is ever included.
+            signWait: {
+              onOverdue: () => emitEvent("sign_approval_overdue"),
+              onResolved: () => emitEvent("sign_approval_resolved"),
+            },
+            onTracker(tracker) {
+              signWaitTrackers.add(tracker);
+              channel.onClose(() => signWaitTrackers.delete(tracker));
+            },
+          });
         },
       });
       await new Promise((resolve) => mux.onClose(resolve));
@@ -1050,6 +1068,7 @@ async function runRun(args, io) {
   }
   clearTimeout(renewTimer);
   clearInterval(renewCheckTimer);
+  closeSignWaitTrackers();
   return renewalRejected ? 1 : 0;
 }
 

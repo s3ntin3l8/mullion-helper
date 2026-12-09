@@ -15,17 +15,26 @@
 // already be open/accepted.
 import { SignOnlyFilter, SshAgentFrameTooLargeError } from "./filter.mjs";
 import { pipeSocketRepliesToChannel } from "./mux.mjs";
+import { createSignWaitTracker } from "./sign-wait.mjs";
 
-export function pipeFilteredNetSocketToChannel(socket, channel) {
+export function pipeFilteredNetSocketToChannel(socket, channel, opts = {}) {
+  const tracker = opts.signWait ? createSignWaitTracker(opts.signWait) : null;
+  if (tracker) {
+    // Observe only: a second "data" listener sees the same bytes the relay
+    // below forwards; it never touches them.
+    socket.on("data", (chunk) => tracker.replyChunk(chunk));
+    channel.onClose(() => tracker.close());
+    opts.onTracker?.(tracker);
+  }
   pipeSocketRepliesToChannel(socket, channel); // unfiltered reply direction, unchanged
-  pipeFilteredChannelRequestsToSocket(socket, channel);
+  pipeFilteredChannelRequestsToSocket(socket, channel, tracker);
 }
 
 /** The filtered half of `pipeFilteredNetSocketToChannel` — kept separate
  * and exported for direct unit testing of the filtering/accounting
  * behavior without needing a full mux connection wired up, same reasoning
  * as ssh-agent-relay.ts's own pipeFilteredRequestDirection export. */
-export function pipeFilteredChannelRequestsToSocket(socket, channel) {
+export function pipeFilteredChannelRequestsToSocket(socket, channel, tracker = null) {
   const filter = new SignOnlyFilter();
 
   // A rejection reply travels back on `channel` itself, toward whoever
@@ -85,6 +94,7 @@ export function pipeFilteredChannelRequestsToSocket(socket, channel) {
     }
     const toForward =
       result.forward.length === 1 ? result.forward[0] : Buffer.concat(result.forward);
+    tracker?.requestsForwarded(result.forward);
     socket.write(toForward, () => channel.acknowledgeConsumed(byteLength));
   });
   channel.onEof(() => {

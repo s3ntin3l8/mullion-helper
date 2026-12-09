@@ -9,7 +9,10 @@ The desktop app is the only supported process owner. The worker intentionally ex
 With `run --json-events`, stdout is newline-delimited JSON for the desktop
 supervisor. Events are `connected` (`bridge_id`, `base_url`), `disconnected`,
 `connect_failed` (`message`), `session_renewed` (`expires_at`), `renewal_retry`
-(`delay_ms`, `message`), `renewal_rejected`, and `dead_credential` (`message`).
+(`delay_ms`, `message`), `renewal_rejected`, `dead_credential` (`message`), and, when a forwarded sign
+request has had no agent reply for 3s, `sign_approval_overdue` followed by
+`sign_approval_resolved` (reply received or channel closed). Neither carries
+any key or request data.
 Human-readable diagnostics remain on stderr.
 
 If no inbound mux frame (data or ping) arrives for `DEFAULT_IDLE_TIMEOUT_MS`

@@ -30,6 +30,7 @@ serde_json = "1"
 url = "2"
 sha2 = "0.11"
 tokio = { version = "1", features = ["sync", "time", "macros"] }
+tauri-plugin-notification = "2"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

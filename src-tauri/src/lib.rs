@@ -1,5 +1,6 @@
 mod agent_status;
 mod agent_tooling;
+mod approval_notice;
 mod autostart_rename;
 mod bundle_rename;
 mod child_run;
@@ -726,6 +727,7 @@ pub fn run() {
             Some(vec!["--background"]),
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             bridge_status,
             get_settings,

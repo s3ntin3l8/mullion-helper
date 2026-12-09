@@ -192,6 +192,7 @@ struct Inner<R: Runtime> {
     // RESTART_AFTER's doc comment on why the restart trigger must be
     // time-based instead).
     unhealthy_since: Mutex<Option<Instant>>,
+    approval: Mutex<crate::approval_notice::ApprovalThrottle>,
 }
 
 pub struct Supervisor<R: Runtime = Wry>(Arc<Inner<R>>);
@@ -222,6 +223,7 @@ impl<R: Runtime> Supervisor<R> {
             agent_identities: Mutex::new(None),
             consecutive_connect_failures: AtomicU32::new(0),
             unhealthy_since: Mutex::new(None),
+            approval: Mutex::default(),
         })))
     }
 
@@ -642,7 +644,26 @@ impl<R: Runtime> Supervisor<R> {
             return;
         };
         match event.get("type").and_then(Value::as_str) {
+            Some("sign_approval_overdue") => {
+                let show = self
+                    .0
+                    .approval
+                    .lock()
+                    .expect("approval mutex poisoned")
+                    .overdue(Instant::now());
+                if show {
+                    crate::approval_notice::notify(&self.0.app);
+                }
+            }
+            Some("sign_approval_resolved") => {
+                self.0
+                    .approval
+                    .lock()
+                    .expect("approval mutex poisoned")
+                    .resolved();
+            }
             Some("connected") => {
+                self.reset_approval();
                 *self
                     .0
                     .connected_at
@@ -684,6 +705,7 @@ impl<R: Runtime> Supervisor<R> {
                 }
             }
             Some(event_type @ ("disconnected" | "connect_failed")) => {
+                self.reset_approval();
                 let message = event.get("message").and_then(Value::as_str);
                 // Same "log before it can be dropped" discipline as
                 // handle_stderr: `detail` here is neither truncated nor
@@ -785,6 +807,14 @@ impl<R: Runtime> Supervisor<R> {
             }
             _ => {}
         }
+    }
+
+    fn reset_approval(&self) {
+        self.0
+            .approval
+            .lock()
+            .expect("approval mutex poisoned")
+            .reset();
     }
 
     fn handle_stderr(&self, line: &str) {
