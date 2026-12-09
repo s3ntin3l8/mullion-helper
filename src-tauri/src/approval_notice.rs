@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, Runtime};
-use tauri_plugin_notification::{NotificationExt, PermissionState};
+use tauri_plugin_notification::NotificationExt;
 
 const MIN_INTERVAL: Duration = Duration::from_secs(30);
 const TITLE: &str = "SSH approval waiting";
@@ -53,8 +53,10 @@ impl ApprovalThrottle {
 
 static DENIED_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// Shows the notification. Failures (permission denied, no notification
-/// service) are logged once and never affect the bridge.
+/// Shows the notification. A `show()` failure is logged once and never
+/// affects the bridge. On desktop the plugin always reports permission as
+/// granted, so a system-level denial (macOS settings, Do Not Disturb, focus
+/// assist) is invisible here: only `show()` errors can be reported.
 pub fn notify<R: Runtime>(app: &AppHandle<R>) {
     if app
         .try_state::<tauri_plugin_notification::Notification<R>>()
@@ -62,23 +64,21 @@ pub fn notify<R: Runtime>(app: &AppHandle<R>) {
     {
         return;
     }
-    let notification = app.notification();
-    if matches!(notification.permission_state(), Ok(PermissionState::Denied)) {
-        log_denied_once("permission denied");
-        return;
-    }
-    if let Err(err) = notification.builder().title(TITLE).body(BODY).show() {
-        log_denied_once(&err.to_string());
+    if let Err(err) = app.notification().builder().title(TITLE).body(BODY).show() {
+        log_once(&DENIED_LOGGED, &err.to_string());
     }
 }
 
-fn log_denied_once(reason: &str) {
-    if !DENIED_LOGGED.swap(true, Ordering::SeqCst) {
-        log::warn!(
-            "cannot show the SSH approval notification ({reason}); allow notifications \
-             from Mullion in the system settings"
-        );
+/// Logs the failure the first time `flag` is unset; returns whether it logged.
+fn log_once(flag: &AtomicBool, reason: &str) -> bool {
+    if flag.swap(true, Ordering::SeqCst) {
+        return false;
     }
+    log::warn!(
+        "cannot show the SSH approval notification ({reason}); allow notifications \
+         from Mullion in the system settings"
+    );
+    true
 }
 
 #[cfg(test)]
@@ -98,6 +98,21 @@ mod tests {
         assert!(!throttle.overdue(t0 + Duration::from_secs(10)));
         throttle.resolved();
         assert!(throttle.overdue(t0 + Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn failure_is_logged_once_and_leaves_the_throttle_alone() {
+        let flag = AtomicBool::new(false);
+        assert!(log_once(&flag, "first"));
+        assert!(!log_once(&flag, "second"));
+
+        // The failure path never touches the throttle: a notification that
+        // failed to show still counts as the period's notification.
+        let mut throttle = ApprovalThrottle::default();
+        let t0 = Instant::now();
+        assert!(throttle.overdue(t0));
+        log_once(&flag, "third");
+        assert!(!throttle.overdue(t0 + Duration::from_secs(1)));
     }
 
     #[test]
