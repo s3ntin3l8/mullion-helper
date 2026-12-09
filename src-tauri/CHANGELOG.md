@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.23](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.22...v0.1.23) (2026-12-09)
+
+
+### Features
+
+* **worker:** notify when an SSH signing request is waiting for approval on this computer ([99fd0be](https://github.com/s3ntin3l8/mullion-helper/commit/99fd0bed7cb6fe576151ffb4cd062ad7da817f50))
+
 ## [0.1.22](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.21...v0.1.22) (2026-12-06)
 
 
