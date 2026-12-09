@@ -92,6 +92,8 @@ jobs:
     # must mean "test macOS".
     if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
     runs-on: macos-15
+    # A wedged or unassigned macOS runner would otherwise hold this for 6h.
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -134,7 +136,10 @@ jobs:
 
   ci-tauri-macos:
     needs: [changes]
-    if: ${{ !cancelled() }}
+    # Same guard as worker-macos: skip the cross-repo call entirely when the
+    # PR cannot affect macOS. (The reusable build job pins its own 30-minute
+    # timeout, which a caller job cannot override.)
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
     permissions:
       contents: read
     uses: s3ntin3l8/.github/.github/workflows/ci-tauri.yml@main
@@ -144,6 +149,5 @@ jobs:
       rust-version: "1.90"
       # lint-and-test already ran in `ci-tauri`; this call is the macOS build.
       run-lint-and-test: false
-      run-build: ${{ needs.changes.outputs.macos != 'false' }}
       matrix-os: '["macos-15"]'
     secrets: inherit # pragma: allowlist secret
