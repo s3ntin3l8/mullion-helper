@@ -103,8 +103,8 @@ jobs:
           node-version: "26"
           cache: npm
       - run: npm ci
-      - run: npm run lint
-      - run: npm test
+      # lint and test are OS-independent and already run in
+      # frontend-and-worker; this job only covers what is macOS-specific.
       - run: npm run stage:sidecar
       - name: Probe private worker protocol
         run: |

@@ -43,8 +43,9 @@ filtered paths; pushes to `main` always run them. Keep that path list in
 `ci-cd.yml` also has its own `frontend-and-worker` job (`ubuntu-latest`):
 `npm ci`, `npm audit --audit-level=high` (the npm counterpart of the
 `cargo audit` above, dev deps included), `npm run lint`, `npm test`, then
-stages and executes the worker SEA. `worker-macos` repeats that on `macos-15`
-and asserts the macOS JIT entitlement. `npm-audit-weekly.yml` runs
+stages and executes the worker SEA. `worker-macos` runs only the macOS-specific
+part on `macos-15` (stage and execute the SEA, assert the JIT entitlement);
+lint and test are not repeated there. `npm-audit-weekly.yml` runs
 `npm audit --package-lock-only --audit-level=moderate` every Wednesday (and
 on demand), so moderate advisories, which the per-PR gate deliberately
 ignores, still surface without failing anyone's PR.
