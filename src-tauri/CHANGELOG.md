@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.24](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.23...v0.1.24) (2026-12-10)
+
+
+### Features
+
+* **macos:** show that Full Disk Access is set up, in the window and the tray ([95b37bc](https://github.com/s3ntin3l8/mullion-helper/commit/95b37bc89f496ca35db1feae856bd556199f817b))
+
 ## [0.1.23](https://github.com/s3ntin3l8/mullion-helper/compare/v0.1.22...v0.1.23) (2026-12-09)
 
 
