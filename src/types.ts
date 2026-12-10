@@ -18,7 +18,7 @@ export interface ToolingStep { step: string; status: "start" | "ok" | "skip" | "
 // dashboard URL stays in Rust; `has_dashboard` says whether it can be opened.
 // macOS: Full Disk Access for "Mullion Server" (the server's app wrapper).
 // Absent off macOS, when the wrapper is opted out, or on an older Mullion.
-export interface FullDiskAccess { label: string; path?: string; needs_attention: boolean; can_refresh: boolean; }
+export interface FullDiskAccess { label: string; path?: string; needs_attention: boolean; can_refresh: boolean; granted?: boolean; }
 export interface AgentStatusCommon { label: string; version?: string; has_dashboard?: boolean; update_target?: string; update_phase?: string; can_update?: boolean; full_disk_access?: FullDiskAccess; can_configure?: boolean; }
 export type AgentStatus = AgentStatusCommon & (
   | { state: "running"; sessions: number }

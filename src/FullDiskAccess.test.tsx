@@ -93,6 +93,43 @@ describe("FullDiskAccess", () => {
     expect(await screen.findByRole("button", { name: "Refresh server wrapper" })).toBeDisabled();
   });
 
+  it("confirms a grant without the set-up paragraph", async () => {
+    mockApi.agentStatus.mockResolvedValueOnce(agent({ label: "Full Disk Access: Mullion Server — granted", path: PATH, needs_attention: false, can_refresh: true, granted: true }));
+    render(<FullDiskAccess busy={false} run={run} />);
+    expect(await screen.findByText("Full Disk Access is on for Mullion Server.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Full Disk Access settings" })).toBeInTheDocument();
+    expect(screen.queryByText(/and turn it on/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Already added it/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the set-up paragraph and adds the restart hint when not granted", async () => {
+    mockApi.agentStatus.mockResolvedValueOnce(agent({ label: "Full Disk Access: Mullion Server — not granted yet", path: PATH, needs_attention: false, can_refresh: true, granted: false }));
+    render(<FullDiskAccess busy={false} run={run} />);
+    expect(await screen.findByText("Already added it? Choose “Refresh server wrapper” to restart the server so it picks the grant up.")).toBeInTheDocument();
+    expect(screen.getByText(/and turn it on/)).toBeInTheDocument();
+    expect(screen.queryByText(/Full Disk Access is on/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])("after a refresh with rebuilt=%s, offers the restart hint: %s", async (rebuilt, hinted) => {
+    mockApi.agentStatus.mockResolvedValueOnce(agent({ label: "Full Disk Access: Mullion Server — not granted yet", path: PATH, needs_attention: false, can_refresh: true, granted: false }));
+    mockApi.wrapperRefreshStatus.mockResolvedValueOnce({ state: "done", path: PATH, rebuilt, restarted: true, warning: null });
+    render(<FullDiskAccess busy={false} run={run} />);
+    expect(await screen.findByRole("status")).toBeInTheDocument();
+    expect(await screen.findByText(/and turn it on/)).toBeInTheDocument();
+    expect(screen.queryByText(/Already added it/) !== null).toBe(hinted);
+  });
+
+  it("shows the old panel when the server doesn't say", async () => {
+    mockApi.agentStatus.mockResolvedValueOnce(agent({ label: "Full Disk Access: Mullion Server", path: PATH, needs_attention: false, can_refresh: true }));
+    render(<FullDiskAccess busy={false} run={run} />);
+    expect(await screen.findByText(/and turn it on/)).toBeInTheDocument();
+    expect(screen.queryByText(/Full Disk Access is on/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Already added it/)).not.toBeInTheDocument();
+  });
+
   it("offers no refresh when the server doesn't run the wrapper", async () => {
     mockApi.agentStatus.mockResolvedValueOnce(agent({ label: "Full Disk Access: Mullion Server — not in use (re-run the installer)", path: PATH, needs_attention: true, can_refresh: false }));
     render(<FullDiskAccess busy={false} run={run} />);

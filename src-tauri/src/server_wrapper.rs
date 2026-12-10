@@ -47,11 +47,19 @@ pub struct FullDiskAccess {
     /// `wrapper refresh` can run: Mullion refuses it unless the server runs
     /// the wrapper (`state` `active`).
     pub can_refresh: bool,
+    /// Whether the server says it has Full Disk Access. Only set for an
+    /// active, healthy wrapper; `None` when it can't tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub granted: Option<bool>,
 }
 
 /// The Full Disk Access line for a wrapper check; `None` (no line at all)
-/// for an opted-out wrapper or a state this tray doesn't know.
-pub fn full_disk_access(wrapper: &MacosAppWrapper) -> Option<FullDiskAccess> {
+/// for an opted-out wrapper or a state this tray doesn't know. `reported` is
+/// `status --json`'s `macosFullDiskAccess`.
+pub fn full_disk_access(
+    wrapper: &MacosAppWrapper,
+    reported: Option<&str>,
+) -> Option<FullDiskAccess> {
     let path = wrapper.path.clone().filter(|path| !path.trim().is_empty());
     let line = |suffix: Option<&str>, needs_attention: bool, can_refresh: bool| {
         Some(FullDiskAccess {
@@ -62,6 +70,7 @@ pub fn full_disk_access(wrapper: &MacosAppWrapper) -> Option<FullDiskAccess> {
             path: path.clone(),
             needs_attention,
             can_refresh,
+            granted: None,
         })
     };
     match wrapper.state.as_str() {
@@ -77,7 +86,14 @@ pub fn full_disk_access(wrapper: &MacosAppWrapper) -> Option<FullDiskAccess> {
             line(Some("refresh needed (wrapper damaged)"), true, true)
         }
         "active" if wrapper.stale => line(Some("re-grant needed (node changed)"), true, true),
-        "active" => line(None, false, true),
+        "active" => {
+            let (granted, suffix) = match reported {
+                Some("granted") => (Some(true), Some("granted")),
+                Some("denied") => (Some(false), Some("not granted yet")),
+                _ => (None, None),
+            };
+            line(suffix, false, true).map(|line| FullDiskAccess { granted, ..line })
+        }
         // The wrapper couldn't be built, so the server runs node directly
         // (and any grant belongs to node). Only the installer changes that.
         "fallback" => line(Some("not in use (re-run the installer)"), true, false),
@@ -171,7 +187,7 @@ mod tests {
 
     #[test]
     fn the_menu_line_follows_the_wrapper_check() {
-        let healthy = full_disk_access(&wrapper("active")).unwrap();
+        let healthy = full_disk_access(&wrapper("active"), None).unwrap();
         assert_eq!(healthy.label, "Full Disk Access: Mullion Server");
         assert_eq!(
             healthy.path.as_deref(),
@@ -179,10 +195,13 @@ mod tests {
         );
         assert!(!healthy.needs_attention && healthy.can_refresh);
 
-        let stale = full_disk_access(&MacosAppWrapper {
-            stale: true,
-            ..wrapper("active")
-        })
+        let stale = full_disk_access(
+            &MacosAppWrapper {
+                stale: true,
+                ..wrapper("active")
+            },
+            None,
+        )
         .unwrap();
         assert_eq!(
             stale.label,
@@ -201,7 +220,7 @@ mod tests {
                 ..wrapper("active")
             },
         ] {
-            let line = full_disk_access(&damaged).unwrap();
+            let line = full_disk_access(&damaged, None).unwrap();
             assert_eq!(
                 line.label,
                 "Full Disk Access: Mullion Server — refresh needed (wrapper damaged)"
@@ -210,11 +229,14 @@ mod tests {
         }
 
         // Recorded as active, but the job runs node: same as fallback.
-        let unused = full_disk_access(&MacosAppWrapper {
-            plist_points_at_wrapper: false,
-            stale: true,
-            ..wrapper("active")
-        })
+        let unused = full_disk_access(
+            &MacosAppWrapper {
+                plist_points_at_wrapper: false,
+                stale: true,
+                ..wrapper("active")
+            },
+            None,
+        )
         .unwrap();
         assert_eq!(
             unused.label,
@@ -222,7 +244,7 @@ mod tests {
         );
         assert!(unused.needs_attention && !unused.can_refresh);
 
-        let fallback = full_disk_access(&wrapper("fallback")).unwrap();
+        let fallback = full_disk_access(&wrapper("fallback"), None).unwrap();
         assert_eq!(
             fallback.label,
             "Full Disk Access: Mullion Server — not in use (re-run the installer)"
@@ -231,9 +253,66 @@ mod tests {
 
         // Opted out (Mullion sends null, but tolerate the state too) or a
         // state this tray doesn't know: no line at all.
-        assert_eq!(full_disk_access(&wrapper("opt-out")), None);
-        assert_eq!(full_disk_access(&wrapper("something-new")), None);
-        assert_eq!(full_disk_access(&MacosAppWrapper::default()), None);
+        assert_eq!(full_disk_access(&wrapper("opt-out"), None), None);
+        assert_eq!(full_disk_access(&wrapper("something-new"), None), None);
+        assert_eq!(full_disk_access(&MacosAppWrapper::default(), None), None);
+    }
+
+    #[test]
+    fn a_healthy_wrapper_says_whether_access_is_granted() {
+        for (reported, label, granted) in [
+            (
+                Some("granted"),
+                "Full Disk Access: Mullion Server — granted",
+                Some(true),
+            ),
+            (
+                Some("denied"),
+                "Full Disk Access: Mullion Server — not granted yet",
+                Some(false),
+            ),
+            (Some("unknown"), "Full Disk Access: Mullion Server", None),
+            (
+                Some("something-new"),
+                "Full Disk Access: Mullion Server",
+                None,
+            ),
+            (None, "Full Disk Access: Mullion Server", None),
+        ] {
+            let line = full_disk_access(&wrapper("active"), reported).unwrap();
+            assert_eq!(line.label, label, "{reported:?}");
+            assert_eq!(line.granted, granted, "{reported:?}");
+            assert!(!line.needs_attention && line.can_refresh, "{reported:?}");
+        }
+    }
+
+    #[test]
+    fn the_grant_changes_nothing_for_other_wrapper_states() {
+        for other in [
+            wrapper("fallback"),
+            wrapper("opt-out"),
+            MacosAppWrapper {
+                exists: false,
+                ..wrapper("active")
+            },
+            MacosAppWrapper {
+                signature_valid: false,
+                ..wrapper("active")
+            },
+            MacosAppWrapper {
+                stale: true,
+                ..wrapper("active")
+            },
+            MacosAppWrapper {
+                plist_points_at_wrapper: false,
+                ..wrapper("active")
+            },
+        ] {
+            let without = full_disk_access(&other, None);
+            for reported in ["granted", "denied", "unknown"] {
+                assert_eq!(full_disk_access(&other, Some(reported)), without);
+            }
+        }
     }
 
     #[test]
