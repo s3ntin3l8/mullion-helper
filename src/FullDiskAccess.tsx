@@ -20,10 +20,11 @@ interface Props {
 
 export const BUNDLE_NAME = "Mullion Server.app";
 
-function hint(line: Line) {
+function hint(line: Line, refresh: WrapperRefreshView) {
   if (!line.can_refresh) return "Mullion Server couldn't be set up, so the server runs node directly. Re-run the Mullion installer to set it up.";
   if (line.needs_attention) return "Refresh the server wrapper, then grant Full Disk Access again: remove the old “Mullion Server” entry and add the app anew.";
-  if (line.granted === false) return "Already added it? Choose “Refresh server wrapper” to restart the server so it picks the grant up.";
+  // A rebuild lost the grant: restarting again can't help, and the refresh outcome says what to do.
+  if (line.granted === false && !(refresh.state === "done" && refresh.rebuilt)) return "Already added it? Choose “Refresh server wrapper” to restart the server so it picks the grant up.";
   return null;
 }
 
@@ -69,7 +70,7 @@ export function FullDiskAccess({ busy, run }: Props) {
   const running = refresh.state === "running";
   // Rust refuses a refresh while another Mullion operation or an update runs.
   const blocked = operation !== null || !!agent?.update_phase;
-  const extra = hint(line);
+  const extra = hint(line, refresh);
   return <section className="panel full-disk-access" aria-label="Full Disk Access">
     <span className="eyebrow">macOS privacy</span>
     <h2>{line.label}</h2>

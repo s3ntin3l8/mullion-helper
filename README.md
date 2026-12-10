@@ -114,20 +114,31 @@ permissions name "Mullion Server" instead of Homebrew's `node`. The wrapper is
 ad-hoc signed, so a grant belongs to that exact binary: whenever Mullion
 rebuilds the wrapper for a new node, Full Disk Access has to be granted
 again. From `status --json`'s `macosAppWrapper`, the tray menu shows a
-**Full Disk Access: Mullion Server** submenu:
+**Full Disk Access: Mullion Server** submenu. For a healthy `active` wrapper,
+the line also follows the top-level `macosFullDiskAccess` field, which the
+server reports (the tray can't read macOS privacy settings itself):
 
 | Wrapper check                          | Menu line                                                              |
 | -------------------------------------- | ---------------------------------------------------------------------- |
-| `active`, intact, node unchanged       | Full Disk Access: Mullion Server                                       |
+| healthy `active`, `granted`            | Full Disk Access: Mullion Server — granted                             |
+| healthy `active`, `denied`             | Full Disk Access: Mullion Server — not granted yet                     |
+| healthy `active`, anything else        | Full Disk Access: Mullion Server                                       |
 | `active`, `stale` (node changed)       | Full Disk Access: Mullion Server — re-grant needed (node changed)      |
 | `active`, missing or bad signature     | Full Disk Access: Mullion Server — refresh needed (wrapper damaged)    |
 | `active`, but the job runs node        | Full Disk Access: Mullion Server — not in use (re-run the installer)   |
 | `fallback` (the server runs node)      | Full Disk Access: Mullion Server — not in use (re-run the installer)   |
 | opted out, not macOS, or older Mullion | no line                                                                |
 
+Here healthy means intact, node unchanged and run by the server's job;
+"anything else" is `unknown`, another value, `null` or no field at all (a
+Mullion that doesn't report it). The other states ignore the field.
+
 The submenu's **Open Full Disk Access settings…** opens System Settings →
 Privacy & Security → Full Disk Access (a fixed
-`x-apple.systempreferences:` URL), and the window names the bundle to add.
+`x-apple.systempreferences:` URL). The window names the bundle to add; once
+the server reports `granted` it only confirms that Full Disk Access is on, and
+on `denied` it also suggests a refresh to restart the server, for a grant
+already added (not right after a refresh that rebuilt the wrapper).
 **Refresh server wrapper** runs `mullion-host wrapper refresh --json`, which
 rebuilds the wrapper if it needs it and restarts the server; the window shows
 its progress and, when the wrapper was rebuilt, says to grant Full Disk
