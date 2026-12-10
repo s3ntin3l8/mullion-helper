@@ -23,6 +23,7 @@ export const BUNDLE_NAME = "Mullion Server.app";
 function hint(line: Line) {
   if (!line.can_refresh) return "Mullion Server couldn't be set up, so the server runs node directly. Re-run the Mullion installer to set it up.";
   if (line.needs_attention) return "Refresh the server wrapper, then grant Full Disk Access again: remove the old “Mullion Server” entry and add the app anew.";
+  if (line.granted === false) return "Already added it? Choose “Refresh server wrapper” to restart the server so it picks the grant up.";
   return null;
 }
 
@@ -73,7 +74,8 @@ export function FullDiskAccess({ busy, run }: Props) {
     <span className="eyebrow">macOS privacy</span>
     <h2>{line.label}</h2>
     {/* In fallback the server runs node directly: the bundle isn't what to grant. */}
-    {line.can_refresh && <p>Mullion's server runs as “Mullion Server”. To let its sessions reach all your files, open System Settings → Privacy &amp; Security → Full Disk Access, add <code>{path}</code> and turn it on.</p>}
+    {line.granted === true && <p>Full Disk Access is on for Mullion Server.</p>}
+    {line.can_refresh && line.granted !== true && <p>Mullion's server runs as “Mullion Server”. To let its sessions reach all your files, open System Settings → Privacy &amp; Security → Full Disk Access, add <code>{path}</code> and turn it on.</p>}
     {extra && <p className="hint">{extra}</p>}
     <div className="host-pairing-actions">
       <button type="button" className="secondary" onClick={() => void run(api.openFullDiskAccess)}>Open Full Disk Access settings</button>

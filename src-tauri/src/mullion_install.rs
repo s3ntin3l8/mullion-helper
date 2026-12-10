@@ -288,6 +288,11 @@ pub struct HostStatus {
     /// failing the whole status.
     #[serde(default, deserialize_with = "lenient")]
     pub macos_app_wrapper: Option<MacosAppWrapper>,
+    /// macOS only: whether the server has Full Disk Access, as the server
+    /// itself reports it (`granted`, `denied` or `unknown`); absent or null
+    /// on an older server. A non-string reads as absent.
+    #[serde(default, deserialize_with = "lenient")]
+    pub macos_full_disk_access: Option<String>,
 }
 
 /// `status --json`'s `macosAppWrapper`: `macos-app-wrapper.sh check --json`'s
@@ -1204,6 +1209,31 @@ pub(crate) mod tests {
             assert_eq!(status.macos_app_wrapper, None, "{malformed}");
             assert!(status.running && status.paired, "{malformed}");
         }
+    }
+
+    #[test]
+    fn parses_the_full_disk_access_report_and_tolerates_its_absence() {
+        let with = |value: &str| {
+            let json =
+                README_STATUS.replacen('{', &format!(r#"{{"macosFullDiskAccess": {value},"#), 1);
+            match parse_status(&json) {
+                Some(StatusReport::Known(status)) => *status,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            with(r#""granted""#).macos_full_disk_access.as_deref(),
+            Some("granted")
+        );
+        for absent in ["null", "true", "{}"] {
+            let status = with(absent);
+            assert_eq!(status.macos_full_disk_access, None, "{absent}");
+            assert!(status.running && status.paired, "{absent}");
+        }
+        let Some(StatusReport::Known(old)) = parse_status(README_STATUS) else {
+            panic!("not parsed");
+        };
+        assert_eq!(old.macos_full_disk_access, None);
     }
 
     fn json_run(code: i32, last: Option<&str>) -> JsonRun {

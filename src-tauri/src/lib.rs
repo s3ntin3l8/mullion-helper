@@ -1344,6 +1344,7 @@ mod tests {
             path: None,
             needs_attention: false,
             can_refresh: true,
+            granted: None,
         });
         assert!(wrapper_refresh_enabled(&report, None));
         for busy in [

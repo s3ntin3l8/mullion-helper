@@ -325,10 +325,9 @@ pub fn report_from_host_status_with(
             .then(|| status.update_phase.clone())
             .flatten(),
         can_update: status.installed,
-        full_disk_access: status
-            .macos_app_wrapper
-            .as_ref()
-            .and_then(server_wrapper::full_disk_access),
+        full_disk_access: status.macos_app_wrapper.as_ref().and_then(|wrapper| {
+            server_wrapper::full_disk_access(wrapper, status.macos_full_disk_access.as_deref())
+        }),
         can_configure: status.installed && status.role.as_deref() == Some("agent"),
         install_record_missing: false,
     }
@@ -1273,6 +1272,48 @@ mod tests {
         ));
         assert!(!primary.can_configure);
         assert!(!AgentReport::bare(AgentStatus::NotDetected).can_configure);
+    }
+
+    #[test]
+    fn the_reported_grant_reaches_the_window() {
+        use crate::mullion_install::tests::README_STATUS;
+        const WRAPPER: &str = r#""macosAppWrapper": {"exists":true,"signatureValid":true,"plistPointsAtWrapper":true,"state":"active"},"#;
+        let with = |grant: &str| {
+            report_from_host_status(&host_status(&README_STATUS.replacen(
+                '{',
+                &format!("{{{WRAPPER}{grant}"),
+                1,
+            )))
+        };
+        for (grant, label, granted) in [
+            (
+                r#""macosFullDiskAccess":"granted","#,
+                "Full Disk Access: Mullion Server — granted",
+                Some(true),
+            ),
+            (
+                r#""macosFullDiskAccess":"denied","#,
+                "Full Disk Access: Mullion Server — not granted yet",
+                Some(false),
+            ),
+            (
+                r#""macosFullDiskAccess":"maybe","#,
+                "Full Disk Access: Mullion Server",
+                None,
+            ),
+            ("", "Full Disk Access: Mullion Server", None),
+        ] {
+            let report = with(grant);
+            assert_eq!(report.full_disk_access.as_ref().unwrap().label, label);
+            let view = serde_json::to_value(report.view()).unwrap();
+            assert_eq!(
+                view["full_disk_access"]
+                    .get("granted")
+                    .and_then(serde_json::Value::as_bool),
+                granted,
+                "{grant}"
+            );
+        }
     }
 
     #[test]
