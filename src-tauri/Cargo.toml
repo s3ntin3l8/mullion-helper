@@ -4,7 +4,7 @@ version = "0.1.24"
 description = "Native tray app supervising the Mullion SSH-agent bridge"
 license = "AGPL-3.0-or-later"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.92"
 
 [lib]
 name = "mullion_helper_lib"
