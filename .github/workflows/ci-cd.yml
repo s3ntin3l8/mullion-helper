@@ -128,7 +128,7 @@ jobs:
       build-script: "ci:prepare"
       # Pin the toolchain to the MSRV declared in src-tauri/Cargo.toml so CI
       # fails when a dependency bump or new std API outgrows it.
-      rust-version: "1.90"
+      rust-version: "1.92"
       # macOS runs in `ci-tauri-macos` below so it can be skipped and never
       # holds up the required lint-and-test check or the Windows build.
       matrix-os: '["windows-latest"]'
@@ -146,7 +146,7 @@ jobs:
     with:
       node-version: "26"
       build-script: "ci:prepare"
-      rust-version: "1.90"
+      rust-version: "1.92"
       # lint-and-test already ran in `ci-tauri`; this call is the macOS build.
       run-lint-and-test: false
       matrix-os: '["macos-15"]'
