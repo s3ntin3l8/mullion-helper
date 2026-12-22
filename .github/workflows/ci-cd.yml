@@ -44,7 +44,8 @@ jobs:
 
   # File-size ratchet (s3ntin3l8/filelength): no tracked source file may exceed
   # 1200 code lines; files already over are recorded in .filelength-baseline.json
-  # and may only shrink.
+  # and may only shrink. `strict` fails the job rather than passing quietly when
+  # it cannot compare against the base branch.
   file-length:
     name: File length
     permissions:
@@ -52,6 +53,7 @@ jobs:
     uses: s3ntin3l8/.github/.github/workflows/file-length.yml@main
     with:
       version: v0.3.0
+      strict: true
 
   # Lint, test and audit for the frontend and worker (OS-independent). The
   # macOS-specific sidecar checks live in `worker-macos` below, a separate job
