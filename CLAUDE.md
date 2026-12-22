@@ -79,3 +79,15 @@ reports the replacement JSONPath if dependency changes reorder the lockfile.
 - `working-directory: src-tauri` is `ci-tauri.yml`'s default assumption for
   where `Cargo.toml` lives — keep it there rather than restructuring the repo
   layout, or override the input explicitly if you do.
+
+## File size
+
+No tracked source file (`.rs`, `.ts`, `.mjs`, ...; tests included, inline
+`#[cfg(test)]` modules too) may exceed 1200 code lines (blank and comment-only
+lines excluded). The shared [`filelength`](https://github.com/s3ntin3l8/filelength)
+tool enforces it as a ratchet: files already over are recorded in
+`.filelength-baseline.json` at their current size and may only shrink, so **new
+code goes in a sibling module** (e.g. a new `src-tauri/src/<area>.rs`). A
+baseline entry is never raised; after a split run `filelength -update` to lower
+or drop it. It runs as the `filelength` pre-commit hook and the `File length` CI
+job. Lockfiles, generated code and `.d.ts` files are not measured.
