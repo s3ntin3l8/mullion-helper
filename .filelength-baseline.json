@@ -1,0 +1,10 @@
+{
+  "limit": 1200,
+  "note": "The ratchet: each file already over the limit is recorded at its code-line count and may only shrink. Entries are lowered or removed with `filelength -update`, never raised. Code lines exclude blank and comment-only lines.",
+  "files": {
+    "src-tauri/src/agent_status.rs": 1396,
+    "src-tauri/src/agent_tooling.rs": 1648,
+    "src-tauri/src/mullion_install.rs": 1360,
+    "src-tauri/src/supervisor.rs": 1589
+  }
+}

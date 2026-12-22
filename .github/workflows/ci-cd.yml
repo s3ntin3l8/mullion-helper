@@ -42,6 +42,17 @@ jobs:
               - 'vite.config.ts'
               - '.github/workflows/ci-cd.yml'
 
+  # File-size ratchet (s3ntin3l8/filelength): no tracked source file may exceed
+  # 1200 code lines; files already over are recorded in .filelength-baseline.json
+  # and may only shrink.
+  file-length:
+    name: File length
+    permissions:
+      contents: read
+    uses: s3ntin3l8/.github/.github/workflows/file-length.yml@main
+    with:
+      version: v0.3.0
+
   # Lint, test and audit for the frontend and worker (OS-independent). The
   # macOS-specific sidecar checks live in `worker-macos` below, a separate job
   # so it can be skipped and never gates this one.
