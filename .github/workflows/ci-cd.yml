@@ -85,7 +85,10 @@ jobs:
       - name: Vulnerability scan with npm audit
         run: npm audit --audit-level=high
       - run: npm run lint
+      # Skipped on release-please PRs (version, changelog and lockfile bumps):
+      # the code was already tested by the push to main.
       - run: npm test
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--')) }}
       - run: npm run stage:sidecar
       - name: Probe private worker protocol
         run: |
@@ -102,8 +105,9 @@ jobs:
   worker-macos:
     needs: [changes]
     # Run even if `changes` failed or was skipped (push): an unknown answer
-    # must mean "test macOS".
-    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
+    # must mean "test macOS". Release-please PRs skip it too: their code was
+    # already tested by the push to main.
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--')) }}
     runs-on: macos-15
     # A wedged or unassigned macOS runner would otherwise hold this for 6h.
     timeout-minutes: 30
