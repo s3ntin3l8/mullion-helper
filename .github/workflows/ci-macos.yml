@@ -1,0 +1,110 @@
+name: CI/CD (macOS)
+
+# The macOS jobs, apart from ci-cd.yml so that a run waiting for a scarce macOS
+# runner holds only this workflow's concurrency group.
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the previous run. On main the current run
+# is left to finish, and of the runs behind it GitHub keeps only the newest, so
+# not every commit on main gets a macOS result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # macOS runners are often slow to be assigned (or unavailable), so every
+  # macOS job below is its own job/caller: Linux and Windows results never wait
+  # on one, and a PR that cannot affect a macOS build skips them entirely.
+  # Pushes to main always run macOS.
+  changes:
+    name: Detect changed paths
+    # PRs only: other events always run macOS, so there is nothing to detect.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      macos: ${{ steps.filter.outputs.macos }}
+    steps:
+      # On a PR this lists files through the API, so no checkout is needed.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            macos:
+              - 'src-tauri/**'
+              - 'src/**'
+              - 'scripts/**'
+              - 'assets/**'
+              - 'index.html'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'tsconfig*.json'
+              - 'vite.config.ts'
+              - '.github/workflows/ci-macos.yml'
+
+  # Executes the macOS worker SEA, not just the Linux one. Before this, no CI
+  # job anywhere ran the macOS sidecar -- ci-tauri.yml is compile-verification
+  # only (cargo build, never the sidecar) -- so a real v0.1.6 production
+  # regression (the sidecar crashing at V8 startup because its ad-hoc re-sign
+  # dropped the com.apple.security.cs.allow-jit entitlement Hardened Runtime
+  # requires for MAP_JIT) shipped undetected. The entitlement assertion below
+  # is the regression guard for that failure mode.
+  worker-macos:
+    needs: [changes]
+    # Run even if `changes` failed or was skipped (push): an unknown answer
+    # must mean "test macOS". Release-please PRs skip it too: their code was
+    # already tested by the push to main.
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--')) }}
+    runs-on: macos-15
+    # A wedged or unassigned macOS runner would otherwise hold this for 6h.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+      # lint and test are OS-independent and already run in
+      # frontend-and-worker; this job only covers what is macOS-specific.
+      - run: npm run stage:sidecar
+      - name: Probe private worker protocol
+        run: |
+          build/worker-sea/mullion-bridge-worker version --json
+          build/worker-sea/mullion-bridge-worker inspect --json
+      # `version --json` above already boots V8, so it's the real regression
+      # test for the JIT crash -- this assertion additionally guards against
+      # a future change that quietly drops the entitlement while some other
+      # code path happens to still work.
+      - name: Assert macOS worker carries the JIT entitlement
+        run: |
+          codesign -d --entitlements - build/worker-sea/mullion-bridge-worker 2>&1 | tee /tmp/entitlements.txt
+          grep -q allow-jit /tmp/entitlements.txt
+
+  ci-tauri-macos:
+    needs: [changes]
+    # Same guard as worker-macos: skip the cross-repo call entirely when the
+    # PR cannot affect macOS. (The reusable build job pins its own 30-minute
+    # timeout, which a caller job cannot override.)
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
+    permissions:
+      contents: read
+    uses: s3ntin3l8/.github/.github/workflows/ci-tauri.yml@main
+    with:
+      node-version: "26"
+      build-script: "ci:prepare"
+      rust-version: "1.90"
+      # lint-and-test already ran in `ci-tauri`; this call is the macOS build.
+      run-lint-and-test: false
+      matrix-os: '["macos-15"]'
+    secrets: inherit # pragma: allowlist secret

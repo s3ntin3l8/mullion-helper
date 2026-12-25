@@ -170,7 +170,7 @@ function removeDarwinSignature() {
 // out of memory: Failed to reserve virtual memory for CodeRange" -- despite
 // the wording, that's a JIT-memory denial, not a heap-size problem. This
 // bit the shipped 0.1.6 macOS build in production; nothing here caught it
-// because CI only ever executed the Linux SEA (see ci-cd.yml).
+// because CI only ever executed the Linux SEA (see ci-macos.yml).
 //
 // --options runtime is not itself load-bearing for the JIT fix (allow-jit
 // works with or without hardened runtime on arm64) -- it's included so this
@@ -243,8 +243,8 @@ function injectBlob() {
   // exercised anywhere — no macOS CI job existed, and it can only run on
   // real macOS hardware (postject operates on the actual binary format of
   // whatever `copyNodeBinary()` just copied; there's no cross-build path).
-  // `.github/workflows/ci-cd.yml`'s `frontend-and-worker` job's macos-15
-  // matrix entry is the first real exercise of this branch.
+  // `.github/workflows/ci-macos.yml`'s `worker-macos` job is the first real
+  // exercise of this branch.
   if (process.platform === "darwin") {
     args.push("--macho-segment-name", "NODE_SEA");
   }
