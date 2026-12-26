@@ -18,7 +18,7 @@ audit` + `npm audit --audit-level=high`).
 
 ## CI/CD — uses a centralized reusable workflow
 
-`.github/workflows/ci-cd.yml` calls
+`.github/workflows/ci-cd.yml` and `ci-macos.yml` call
 `s3ntin3l8/.github/.github/workflows/ci-tauri.yml@main` — same "thin caller"
 convention every other repo in this org uses for its reusable workflows. See
 that workflow's own docs (`s3ntin3l8/.github`'s README) for its full input
@@ -35,10 +35,15 @@ macOS is split out of the Linux/Windows path because macOS runners are slow
 to be assigned: `ci-tauri` (required `lint-and-test` + Windows build) and the
 `frontend-and-worker` job (Linux) never wait on it, while `ci-tauri-macos`
 (macOS build, via the reusable workflow's `run-lint-and-test: false` /
-`matrix-os` inputs) and `worker-macos` run separately. A `changes` job
-(dorny/paths-filter) skips both macOS jobs on PRs that touch none of the
-filtered paths; pushes to `main` always run them. Keep that path list in
-`ci-cd.yml` in sync when adding top-level build inputs.
+`matrix-os` inputs) and `worker-macos` live in their own workflow,
+`ci-macos.yml`. A `changes` job (dorny/paths-filter) skips both macOS jobs on
+PRs that touch none of the filtered paths; pushes to `main` always trigger
+them. Keep that path list in `ci-macos.yml` in sync when adding top-level build
+inputs.
+
+On `main`, every push gets its own `ci-cd.yml` run. `ci-macos.yml` shares one
+concurrency group there: the current run finishes and only the newest waiting
+one is kept, so not every commit on `main` gets a macOS result.
 
 `ci-cd.yml` also has its own `frontend-and-worker` job (`ubuntu-latest`):
 `npm ci`, `npm audit --audit-level=high` (the npm counterpart of the
