@@ -1,0 +1,28 @@
+name: macOS Retry
+
+# GitHub sometimes has no hosted macOS runner free: the job is cancelled after
+# about 15 minutes without starting, and main stays red. This re-runs such jobs,
+# only when that is the sole reason and no newer run has replaced the run.
+#
+# workflow_run has access to secrets: keep this free of checkouts and of any
+# code from this repository.
+on:
+  workflow_run:
+    # Must equal the `name:` of ci-macos.yml.
+    workflows: ["CI/CD (macOS)"]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  rerun:
+    if: ${{ github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.event == 'push' }}
+    permissions:
+      actions: write
+      checks: read
+    uses: s3ntin3l8/.github/.github/workflows/rerun-unacquired-jobs.yml@main
+    with:
+      run-id: ${{ github.event.workflow_run.id }}
+      # A re-run of an older commit would take the queue place of the newer run.
+      skip-superseded: true

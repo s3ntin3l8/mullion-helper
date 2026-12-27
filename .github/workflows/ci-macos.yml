@@ -1,4 +1,4 @@
-name: CI/CD (macOS)
+name: CI/CD (macOS) # macos-retry.yml finds this workflow by its name
 
 # The macOS jobs, apart from ci-cd.yml so that a run waiting for a scarce macOS
 # runner holds only this workflow's concurrency group.
