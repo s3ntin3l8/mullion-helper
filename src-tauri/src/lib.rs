@@ -956,10 +956,13 @@ pub fn run() {
                 Box::new(on_agent_report),
             );
 
-            TrayIconBuilder::with_id(tray_status::TRAY_ID)
-                .icon(tray_status.initial_icon())
-                .icon_as_template(tray_status.initial_is_template())
-                .menu(&menu)
+            let tray = TrayIconBuilder::with_id(tray_status::TRAY_ID);
+            let tray = if tray_status.initial_is_template() {
+                tray.icon_templated(tray_status.initial_icon())
+            } else {
+                tray.icon(tray_status.initial_icon())
+            };
+            tray.menu(&menu)
                 .show_menu_on_left_click(false)
                 .tooltip("Mullion — Ready to pair")
                 .on_tray_icon_event(|tray, event| {

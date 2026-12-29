@@ -103,7 +103,7 @@ jobs:
     with:
       node-version: "26"
       build-script: "ci:prepare"
-      rust-version: "1.90"
+      rust-version: "1.92"
       # lint-and-test already ran in `ci-tauri`; this call is the macOS build.
       run-lint-and-test: false
       matrix-os: '["macos-15"]'
