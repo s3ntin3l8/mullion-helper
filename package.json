@@ -23,7 +23,7 @@
     "icons:tray": "node scripts/generate-tray-icon.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "~2.12.5",
+    "@tauri-apps/api": "~2.13.0",
     "@tauri-apps/plugin-autostart": "^2.7.0",
     "@tauri-apps/plugin-updater": "~2.14.1",
     "react": "^19.3.1",
