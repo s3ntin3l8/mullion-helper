@@ -262,10 +262,12 @@ impl<R: Runtime> TrayStatus<R> {
                 // Palette is read once so the icon and its template flag
                 // can't disagree; set atomically to avoid a flicker on macOS.
                 let palette = self.palette();
-                let _ = tray.set_icon_with_as_template(
-                    Some(self.icon(palette, frame)),
-                    self.0.template[palette],
-                );
+                let icon = Some(self.icon(palette, frame));
+                let _ = if self.0.template[palette] {
+                    tray.set_icon_templated(icon)
+                } else {
+                    tray.set_icon(icon)
+                };
             }
             frame = (frame + 1) % PULSE_LEVELS.len();
             thread::sleep(PULSE_INTERVAL);
